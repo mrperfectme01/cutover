@@ -1,0 +1,15 @@
+order_id,channel,sku,qty,unit_price,payment,status
+1001,shopify,TS-BLK-S,1,799,prepaid,open
+1002,shopify,TSBLKM,2,799,cod,open
+1003,shopify,CAP-RED,1,499,cod,cancelled
+1004,shopify,BND-GYM,2,1199,prepaid,open
+1005,shopify,TS-WHT-S,1,799,cod,open
+1006,shopify,HD-GRY-M,1,2499,prepaid,open
+1007,shopify,TS-BLK-L,1,799,prepaid,open
+1007,shopify,TS-BLK-L,1,799,prepaid,open
+1008,shopify,TS-BLK-S,1,799,prepaid,returned
+W-501,woocommerce,TS_WHT_S,3,799,cod,open
+W-502,woocommerce,CAP-RED,3,499,cod,open
+W-503,woocommerce,TSHRT-WHT-M,1,799,prepaid,open
+W-504,woocommerce,SOCK-3PK,2,399,cod,open
+W-505,woocommerce,ts_blk_m,1,799,cod,cancelled

@@ -1,0 +1,36 @@
+:root { --ink: #1c2430; --muted: #5a6675; --line: #dce1e7; --ok: #17693b; --bad: #a82a1d; --accent: #1f4fa3; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #f4f6f8; color: var(--ink); font: 14px/1.45 'Segoe UI', system-ui, sans-serif; }
+main { max-width: 1240px; margin: 0 auto; padding: 24px; }
+header { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 20px; }
+h1 { font-size: 24px; margin: 0; }
+h2 { font-size: 16px; margin: 0 0 12px; }
+header p, .note { color: var(--muted); margin: 4px 0 0; }
+.verdict { color: #fff; font-size: 22px; font-weight: 700; padding: 8px 20px; border-radius: 6px; white-space: nowrap; }
+.go { background: var(--ok); }
+.nogo { background: var(--bad); }
+.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 16px; }
+section { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 16px; min-width: 0; }
+.checks { list-style: none; margin: 0; padding: 0; }
+.checks li { display: grid; grid-template-columns: 44px 1fr auto; gap: 8px; padding: 7px 0; border-top: 1px solid var(--line); }
+.checks li:first-child { border-top: 0; }
+.checks em { font-style: normal; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ok { color: var(--ok); }
+.bad, .error { color: var(--bad); }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+th { color: var(--muted); font-weight: 600; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.time { white-space: nowrap; color: var(--muted); }
+td small { display: block; color: var(--muted); }
+.tag { background: #fdf0e3; color: #7d4308; border-radius: 4px; padding: 2px 7px; white-space: nowrap; }
+.actions { white-space: nowrap; }
+div.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
+td.actions > * + * { margin-left: 6px; }
+td input { width: 120px; }
+input:not([type=checkbox]), button { font: inherit; padding: 5px 10px; border: 1px solid #b9c2cc; border-radius: 5px; background: #fff; color: inherit; }
+button { cursor: pointer; }
+button:disabled { opacity: .45; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.quiet { border-color: transparent; color: var(--accent); }

@@ -1,0 +1,13 @@
+channel,sku,title,price
+shopify,TS-BLK-S,Classic Tee - Black - S,799
+shopify,TSBLKM,Classic Tee - Black - M,799
+shopify,TS-BLK-L,Classic Tee - Black - L,799
+shopify,TS-WHT-S,Classic Tee - White - S,799
+shopify,HD-GRY-M,Heavy Hoodie - Grey - M,2499
+shopify,CAP-RED,Logo Cap - Red,499
+shopify,BND-GYM,Gym Bundle,1199
+woocommerce,ts_blk_m,Black Classic Tee M,799
+woocommerce,TS_WHT_S,White Classic Tee S,799
+woocommerce,TSHRT-WHT-M,White Classic Tee M,799
+woocommerce,CAP-RED,Red Logo Cap,499
+woocommerce,SOCK-3PK,Crew Socks (3),399
