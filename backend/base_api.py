@@ -24,7 +24,10 @@ def number(value):
 class BaseApi:
     name = "Base.com"
 
-    def __init__(self, token, inventory_id=None, status_id=None, http=None, gap=GAP):
+    def __init__(self, token, inventory_id=None, status_id=None, http=None, gap=GAP, packing=None):
+        """packing: dict(statuses={"packed": id, "ready to ship": id, "cancelled": id}, series_id, courier_code,
+        account_id, fields, weight). Only needed for the packing steps."""
+        self.packing = packing or {"statuses": {}}
         self.http = http or httpx.Client(timeout=30)
         self.token, self.inventory_id, self.status_id, self.gap = token, inventory_id, status_id, gap
         self.last, self.ids, self.inventory = 0, {}, None
@@ -110,6 +113,10 @@ class BaseApi:
     def _ours(o):
         return o.get("extra_field_2") == OURS
 
+    def _status(self, o):
+        names = {i: name for name, i in self.packing["statuses"].items()}
+        return names.get(o.get("order_status_id"), f"status {o.get('order_status_id')}")
+
     def _order_payload(self, o):
         key = self._order_key(o)
         return dict(key=key, channel=key.partition(":")[0],
@@ -131,7 +138,7 @@ class BaseApi:
                 hsn=features.get("HSN", "") if isinstance(features, dict) else "", gst_rate=number(p["tax_rate"]),
                 price=number((p.get("prices") or {}).get(str(inv["default_price_group"]), 0)),
                 stock=int((p.get("stock") or {}).get(inv["default_warehouse"], 0)))))
-        return out + [dict(id=o["order_id"], entity="order", key=self._order_key(o), payload=self._order_payload(o))
+        return out + [dict(id=o["order_id"], entity="order", key=self._order_key(o), status=self._status(o), payload=self._order_payload(o))
                       for o in self._orders() if self._ours(o) or (since is not None and o["date_add"] >= since)]
 
     # The four calls the loader uses
@@ -164,6 +171,39 @@ class BaseApi:
             self.call("deleteInventoryProduct", product_id=target_id)
         else:
             self.call("deleteOrders", order_ids=[target_id])
+
+    # Packing
+    def order(self, order_id):
+        found = self._orders(order_id=order_id)
+        if not found:
+            raise BaseRejected(f"Order {order_id} does not exist")
+        return self._order_payload(found[0]) | dict(status=self._status(found[0]))
+
+    def orders_with_status(self, status):
+        return [o["order_id"] for o in self._orders(status_id=self.packing["statuses"][status])]
+
+    def has_sku(self, sku):
+        return any(p["sku"] == sku for p in self._products(filter_sku=sku).values())
+
+    def set_status(self, order_id, status):
+        self.call("setOrderStatus", order_id=order_id, status_id=self.packing["statuses"][status])
+
+    # The docs do not say what a second addInvoice or createPackage does, so assume it makes a second one.
+    def find_invoice(self, order_id):
+        return next((i["invoice_id"] for i in self.call("getInvoices", order_id=order_id)["invoices"] if i["type"] != "correcting"), None)
+
+    def create_invoice(self, order_id):
+        return self.call("addInvoice", order_id=order_id, series_id=self.packing["series_id"])["invoice_id"]
+
+    def find_label(self, order_id):
+        return next((p["package_id"] for p in self.call("getOrderPackages", order_id=order_id)["packages"]
+                     if not p.get("is_return") and p.get("tracking_status") != 10), None)  # 10 = cancelled
+
+    def create_label(self, order_id):
+        # shortcut: one parcel with one set weight, use the products' weights when the catalogue has them
+        p = self.packing
+        return self.call("createPackage", order_id=order_id, courier_code=p["courier_code"], account_id=p["account_id"],
+                         fields=p["fields"], packages=[{"weight": p["weight"]}])["package_id"]
 
 
 def from_env():

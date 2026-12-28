@@ -19,6 +19,7 @@ cutover.BACKOFF = 0
 class FakeBase:
     def __init__(self):
         self.products, self.orders, self.next, self.error, self.drop_reply = {}, {}, 100, None, None
+        self.invoices, self.packages, self.refuse = [], [], {}
 
     def __call__(self, request):
         assert request.headers["X-BLToken"] == "tok"
@@ -26,6 +27,8 @@ class FakeBase:
         method, p = form["method"][0], json.loads(form["parameters"][0])
         if self.error:
             return httpx.Response(200, json=dict(status="ERROR", error_code=self.error, error_message="no"))
+        if method in self.refuse:
+            return httpx.Response(200, json=dict(status="ERROR", error_code="ERROR_COURIER", error_message=self.refuse[method]))
         body = getattr(self, method)(p)
         if self.drop_reply == method:
             self.drop_reply = None
@@ -59,8 +62,28 @@ class FakeBase:
         return dict(order_id=self.next)
 
     def getOrders(self, p):
-        found = [o for o in self.orders.values() if o["date_confirmed"] >= p.get("date_confirmed_from", 0) and p.get("order_id", o["order_id"]) == o["order_id"]]
+        found = [o for o in self.orders.values() if o["date_confirmed"] >= p.get("date_confirmed_from", 0) and p.get("order_id", o["order_id"]) == o["order_id"]
+                 and p.get("status_id", o.get("order_status_id")) == o.get("order_status_id")]
         return dict(orders=found[:100])
+
+    def setOrderStatus(self, p):
+        self.orders[p["order_id"]]["order_status_id"] = p["status_id"]
+        return {}
+
+    def addInvoice(self, p):
+        self.invoices.append(dict(p, invoice_id=len(self.invoices) + 1, type="normal"))
+        return dict(invoice_id=len(self.invoices))
+
+    def getInvoices(self, p):
+        return dict(invoices=[i for i in self.invoices if i["order_id"] == p["order_id"]])
+
+    def createPackage(self, p):
+        assert p["courier_code"] and p["packages"][0]["weight"]
+        self.packages.append(dict(p, package_id=len(self.packages) + 1, is_return=False, tracking_status=1))
+        return dict(package_id=len(self.packages), package_number="X1")
+
+    def getOrderPackages(self, p):
+        return dict(packages=[x for x in self.packages if x["order_id"] == p["order_id"]])
 
     def deleteOrders(self, p):
         for i in p["order_ids"]:

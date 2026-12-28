@@ -38,6 +38,7 @@ function App() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [outage, setOutage] = useState(false)
+  const [failLabel, setFailLabel] = useState(false)
 
   async function run(path, body) {
     setBusy(true)
@@ -53,8 +54,10 @@ function App() {
   useEffect(() => { run() }, [])
 
   if (!state) return <main><p role="status">{error || 'Loading…'}</p></main>
-  const { gate, issues, mapping, source_rows, audit, target, source } = state
+  const { gate, issues, mapping, source_rows, audit, target, source, packing } = state
   const mock = target === 'mock'
+  const attention = packing?.filter(o => o.state === 'needs attention') ?? []
+  const setStatus = (o, status) => run(`orders/${o.id}/status`, { status, fail_label: failLabel })
   const decide = (i, value) => run('decisions', { entity: i.entity, row: i.row, field: i.field, value })
 
   return (
@@ -127,6 +130,37 @@ function App() {
           </table></div>
         )}
       </section>
+
+      {packing?.length > 0 && (
+        <section>
+          <h2>Packing</h2>
+          <p className="note">Marking an order packed creates the invoice, then the label, then moves it to ready to ship.</p>
+          <div className="actions">
+            <label><input type="checkbox" checked={failLabel} onChange={e => setFailLabel(e.target.checked)} /> Simulate a refused label</label>
+          </div>
+          <h3>Needs attention ({attention.length})</h3>
+          {attention.length === 0 ? <p>No orders are stuck.</p> : (
+            <div className="scroll"><table id="attention">
+              <thead><tr><th>Order</th><th>Stopped at</th><th>Reason</th><th /></tr></thead>
+              <tbody>{attention.map(o => (
+                <tr key={o.id}><td><strong>{o.key}</strong></td><td><span className="tag">{o.step}</span></td><td>{o.reason}</td>
+                  <td className="actions">{o.status !== 'cancelled' && <button disabled={busy} onClick={() => setStatus(o, 'packed')}>Try again</button>}</td></tr>
+              ))}</tbody>
+            </table></div>
+          )}
+          <h3>All orders</h3>
+          <div className="scroll tall"><table id="orders">
+            <thead><tr><th>Order</th><th>Payment</th><th>Status</th><th>Invoice</th><th>Label</th><th /></tr></thead>
+            <tbody>{packing.map(o => (
+              <tr key={o.id}><td><strong>{o.key}</strong></td><td>{o.payment}</td><td>{o.status}</td><td>{o.invoice_id ?? 'None'}</td><td>{o.label_id ?? 'None'}</td>
+                <td className="actions">
+                  {o.status !== 'ready to ship' && o.state !== 'needs attention' && <button disabled={busy} onClick={() => setStatus(o, 'packed')}>Mark packed</button>}
+                  {!['cancelled', 'ready to ship'].includes(o.status) && <button disabled={busy} className="quiet" onClick={() => setStatus(o, 'cancelled')}>Cancel order</button>}
+                </td></tr>
+            ))}</tbody>
+          </table></div>
+        </section>
+      )}
 
       <section>
         <h2>Audit log</h2>

@@ -5,6 +5,7 @@ main { max-width: 1240px; margin: 0 auto; padding: 24px; }
 header { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 20px; }
 h1 { font-size: 24px; margin: 0; }
 h2 { font-size: 16px; margin: 0 0 12px; }
+h3 { font-size: 14px; margin: 18px 0 8px; }
 header p, .note { color: var(--muted); margin: 4px 0 0; }
 .verdict { color: #fff; font-size: 22px; font-weight: 700; padding: 8px 20px; border-radius: 6px; white-space: nowrap; }
 .go { background: var(--ok); }

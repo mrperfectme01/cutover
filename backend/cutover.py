@@ -9,10 +9,13 @@ from .mock_base import BaseDown, BaseRejected
 
 RETRIES, BACKOFF = 3, 0.1
 
+VERSION = 3  # raise when SCHEMA changes
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS decisions(entity TEXT, row_no INT, field TEXT, value TEXT, ref TEXT, PRIMARY KEY(entity, row_no, field));
 CREATE TABLE IF NOT EXISTS load_items(seq INTEGER PRIMARY KEY, entity TEXT, key TEXT, status TEXT, target_id INT, payload TEXT, error TEXT, UNIQUE(entity, key));
-CREATE TABLE IF NOT EXISTS target(id INTEGER PRIMARY KEY AUTOINCREMENT, entity TEXT, key TEXT, payload TEXT);
+CREATE TABLE IF NOT EXISTS target(id INTEGER PRIMARY KEY AUTOINCREMENT, entity TEXT, key TEXT, payload TEXT, status TEXT DEFAULT 'new');
+CREATE TABLE IF NOT EXISTS documents(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, order_id INT);
+CREATE TABLE IF NOT EXISTS packing(order_id INTEGER PRIMARY KEY, state TEXT, step TEXT, reason TEXT, invoice_id INT, label_id INT);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, actor TEXT, action TEXT, detail TEXT);
 """
 
@@ -20,7 +23,9 @@ CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT
 def connect(path):
     conn = sqlite3.connect(path, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.executescript(SCHEMA)
+    if conn.execute("SELECT 1 FROM sqlite_master").fetchone() and conn.execute("PRAGMA user_version").fetchone()[0] != VERSION:
+        raise SystemExit(f"{path} was made by another version of Cutover. Move or delete it, then start again")
+    conn.executescript(SCHEMA + f"PRAGMA user_version={VERSION};")
     return conn
 
 
@@ -101,6 +106,8 @@ def load(conn, base, result, actor):
 
 def rollback(conn, base, actor):
     """Delete only what this tool created, newest first."""
+    if conn.execute("SELECT 1 FROM packing WHERE invoice_id IS NOT NULL OR label_id IS NOT NULL").fetchone():
+        raise LookupError("Orders already have invoices or labels, so they cannot be rolled back")
     items = conn.execute("SELECT * FROM load_items ORDER BY seq DESC").fetchall()
     removed = 0
     for i in items:
@@ -156,6 +163,8 @@ def reconcile(conn, result, base, since=None):
     """Read the target back, compare it with what should be there, explain each gap, then decide go or no-go.
     since: when the sheets were exported (unix time), so newer orders in the target can be recognised."""
     records = base.records(since)
+    mine = {i["target_id"] for i in conn.execute("SELECT target_id FROM load_items WHERE entity='order'")}
+    records = [t for t in records if t["entity"] == "product" or t["id"] in mine or t.get("status") != "cancelled"]
     want = {(e, k): json.loads(json.dumps(p)) for e, k, p in expected(result)}  # round trip: same types on both sides
     items = {(i["entity"], i["key"]): i for i in conn.execute("SELECT * FROM load_items")}
     ours = {(e, i["target_id"]) for (e, _), i in items.items()}
