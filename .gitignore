@@ -6,3 +6,9 @@ node_modules/
 dist/
 *.xlsx
 !data/sample.xlsx
+.env
+.env.*
+*.pem
+*.key
+*.sqlite*
+*.db-*
