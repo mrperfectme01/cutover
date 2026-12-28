@@ -23,6 +23,7 @@ class FakeBase:
 
     def __call__(self, request):
         assert request.headers["X-BLToken"] == "tok"
+        self.url = str(request.url)
         form = parse_qs(request.content.decode())
         method, p = form["method"][0], json.loads(form["parameters"][0])
         if self.error:
@@ -120,6 +121,23 @@ def test_full_migration_through_the_base_connector(fake, api, conn):
     assert bundle["is_bundle"] and {fake.products[int(i)]["sku"] for i in bundle["bundle_products"]} == {"TS-BLK-M", "CAP-RED"}
     cutover.rollback(conn, api, "t")
     assert [p["sku"] for p in fake.products.values()] == ["TS-BLK-M-OLD"] and not fake.orders
+
+
+@pytest.mark.parametrize("setting, url", [(None, "https://api.base.com/connector.php"), ("", "https://api.base.com/connector.php"),
+                                          ("http://localhost:9000/connector.php", "http://localhost:9000/connector.php")])
+def test_base_address_can_be_changed(monkeypatch, fake, setting, url):
+    monkeypatch.delenv("BASE_API_URL", raising=False)
+    if setting is not None:
+        monkeypatch.setenv("BASE_API_URL", setting)
+    BaseApi("tok", 7, http=httpx.Client(transport=httpx.MockTransport(fake)), gap=0).call("getInventories")
+    assert fake.url == url
+
+
+@pytest.mark.parametrize("url", ["http://api.base.com/connector.php", "http://localhost.evil.com/x", "ftp://x"])
+def test_token_is_never_sent_without_https(monkeypatch, url):
+    monkeypatch.setenv("BASE_API_URL", url)
+    with pytest.raises(SystemExit, match="https"):
+        BaseApi("tok", 7)
 
 
 def test_retry_never_adopts_someone_elses_product(fake, api):

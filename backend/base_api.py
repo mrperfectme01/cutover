@@ -1,16 +1,17 @@
-"""Base.com connector, written from the docs at api.baselinker.com. Not yet run against a live account.
+"""Base.com connector, written from the docs at api.base.com. Not yet run against a live account.
 
 Check the connection (read only):  python -m backend.base_api
 """
 import json
 import os
+import re
 import time
 
 import httpx
 
 from .mock_base import BaseDown, BaseRejected
 
-URL = "https://api.baselinker.com/connector.php"
+URL = "https://api.base.com/connector.php"  # BASE_API_URL replaces it
 GAP = 0.61  # seconds between calls: the limit is 100 a minute
 OURS = "cutover-migration"  # the same mark on orders, in extra_field_2
 TAG = "cutover-migration"  # marks products we created, so a retry or rollback never touches anyone else's
@@ -28,7 +29,9 @@ class BaseApi:
         """packing: dict(statuses={"packed": id, "ready to ship": id, "cancelled": id}, series_id, courier_code,
         account_id, fields, weight). Only needed for the packing steps."""
         self.packing = packing or {"statuses": {}}
-        self.http = http or httpx.Client(timeout=30)
+        self.http, self.url = http or httpx.Client(timeout=30), os.environ.get("BASE_API_URL") or URL
+        if not re.match(r"https://|http://(localhost|127\.0\.0\.1)[:/]", self.url):
+            raise SystemExit("BASE_API_URL must start with https://, because the token is sent to it")
         self.token, self.inventory_id, self.status_id, self.gap = token, inventory_id, status_id, gap
         self.last, self.ids, self.inventory = 0, {}, None
 
@@ -36,7 +39,7 @@ class BaseApi:
         time.sleep(max(0, self.last + self.gap - time.monotonic()))
         self.last = time.monotonic()
         try:
-            res = self.http.post(URL, headers={"X-BLToken": self.token},
+            res = self.http.post(self.url, headers={"X-BLToken": self.token},
                                  data={"method": method, "parameters": json.dumps(parameters)})
             res.raise_for_status()
             body = res.json()

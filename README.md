@@ -60,7 +60,8 @@ Use a test account. Loading creates real products and orders, and new orders can
 1. Create an API token in Base.com and set it: `$env:BASE_TOKEN = "..."`
 2. List the catalogues and order statuses (read only): `.venv\Scripts\python -m backend.base_api`
 3. Set `BASE_INVENTORY_ID` and `BASE_ORDER_STATUS_ID` from that list.
-4. Delete `cutover.db`, then start the API. The console shows Base.com as the target.
+4. Calls go to `https://api.base.com/connector.php`. Set `BASE_API_URL` to use another address.
+5. Delete `cutover.db`, then start the API. The console shows Base.com as the target.
 
 ## Pull from a Shopify test store
 
