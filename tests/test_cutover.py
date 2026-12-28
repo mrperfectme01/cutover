@@ -140,6 +140,16 @@ def test_wrong_size_listing_also_questions_its_orders(conn):
     assert not result["issues"] and result["orders"][0]["lines"][0]["sku"] == "T-M"
 
 
+def test_corrected_return_still_finds_its_order(conn):
+    src = sized()
+    src["orders"][0]["status"] = "returned"
+    src["returns"] = [dict(row=2, return_id="R1", channel="shopify", order_id="2", sku="T-M", qty="1", condition="sellable", restocked="no")]
+    cutover.decide(conn, src, "t", "listings", 2, "sku", "T-L")
+    cutover.decide(conn, src, "t", "returns", 2, "sku", "T-L")
+    result = cutover.evaluate(conn, src)
+    assert not result["issues"] and {p["sku"]: p["stock"] for p in result["products"]} == {"T": None, "T-M": 5, "T-L": 6}
+
+
 def test_leaving_the_listing_out_still_questions_its_orders(conn):
     src = sized()
     cutover.decide(conn, src, "t", "listings", 2, "sku", None)

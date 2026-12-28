@@ -141,11 +141,15 @@ def evaluate(src):
     returned, seen_returns, sent_back = Counter(), Counter(r["return_id"] for r in src.get("returns", [])), Counter()
     ordered = defaultdict(list)
     for o in src["orders"]:
-        ordered[o["channel"], o["order_id"], norm(o["sku"])].append(o)
+        for key in {norm(o["sku"]), norm(o.get("_raw_sku", o["sku"]))}:
+            ordered[o["channel"], o["order_id"], key].append(o)
     for r in src.get("returns", []):
         key, qty = norm(r["sku"]), whole(r["qty"])
-        line, condition, restocked = (r["channel"], r["order_id"], key), r["condition"].lower(), r["restocked"].lower()
-        sold = ordered.get(line, [])
+        condition, restocked = r["condition"].lower(), r["restocked"].lower()
+        # The store exports a return under the same SKU as its order, so a corrected return still matches by the old one.
+        order = r["channel"], r["order_id"]
+        sold = ordered.get((*order, key)) or ordered.get((*order, norm(r.get("_raw_sku", r["sku"])))) or []
+        line = (*order, sold[0]["row"] if sold else key)
         sent_back[line] += qty or 0
         before = len(issues)
         if key not in catalogue or key in parents:
