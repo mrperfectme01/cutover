@@ -2,7 +2,7 @@
 
 A small console for moving a direct-to-consumer brand's catalogue, stock, open orders and returns from spreadsheets to an order management system (Base.com), and deciding whether it is safe to go live.
 
-**Status: v0.3, in progress.** The brand and its data are made up.
+**Status: v0.4, in progress.** The brand and its data are made up.
 
 > **Base.com and Shopify have only been tested on fake servers.** The connectors follow the published API docs, but nothing here has run against a live Base.com or Shopify account. The console loads into a mock on your own computer.
 
@@ -13,7 +13,7 @@ A small console for moving a direct-to-consumer brand's catalogue, stock, open o
 - **Reads** a folder of CSV files or one Excel workbook. Titles and blank rows above the header are skipped, and row numbers still match the sheet.
 - **Checks** the catalogue: duplicate SKUs, HSN codes, GST rates, variants without a parent, bundles with unknown parts, bad stock and price conflicts.
 - **Size check:** the size in the SKU must match the size in the product name and store listing. If a listing is under the wrong size's SKU, its orders and returns are questioned too. A suggested SKU never has a different size or pack count.
-- **Colour check:** the same for colour. If a colour differs or cannot be read, there is no suggestion.
+- **Colour check:** the same for colour. If a colour differs or cannot be read, there is no suggestion. When an order and its listing disagree, a person decides.
 - **Pack-size conversion:** stock counted in cartons is turned into pieces with the pack size. No pack size means a person decides.
 - **Returns:** sellable goods go back into stock once. Damaged goods and goods in transit do not.
 - **Orders:** several items per order, duplicates, overselling, and cancelled cash-on-delivery orders. One doubtful line holds the whole order.
@@ -29,7 +29,7 @@ A small console for moving a direct-to-consumer brand's catalogue, stock, open o
 
 ## Test results
 
-On 20 generated data sets with 2,200 planted mistakes, it flagged 1,790 of the 1,800 mistakes that the sheets contradict, and 1 of the 400 that look believable. Before any review, 281 products would have loaded wrong, against 1,751 with a modelled plain CSV import. Read [the full results and their limits](docs/results.md) before quoting these numbers.
+On 20 generated data sets with 2,700 planted mistakes, it flagged 2,185 of the 2,200 mistakes that the sheets contradict, and 6 of the 500 that look believable. None of its 294 suggested SKUs was wrong. Before any review, 276 products would have loaded wrong, against 1,812 with a modelled plain CSV import. Read [the full results and their limits](docs/results.md) before quoting these numbers.
 
 ## Run it
 
@@ -90,7 +90,8 @@ Shopify gives access to the last 60 days of orders by default.
 
 - No sign-in. Run it on your own machine only.
 - Prices must be whole rupees. Others go to review.
-- Letter sizes only (S to 5XL), not waist or shoe sizes.
+- Letter sizes only (XS to 5XL), not waist or shoe sizes.
+- Colour checks know 29 common colours and their usual codes. Other colours get no suggestion and are not compared with the name.
 - A saved decision cannot be undone in the console.
 - Base.com loads into one warehouse and one price group.
 - Packing is switched off when a live Base.com token is set, because it would create real invoices and labels. The steps exist in the connector but have only run on the fake server.
