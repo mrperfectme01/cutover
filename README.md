@@ -2,7 +2,9 @@
 
 A small console for moving a direct-to-consumer brand's catalogue, stock, open orders and returns from spreadsheets to an order management system (Base.com), and deciding whether it is safe to go live.
 
-**Status: v0.2, in progress.** The brand and its data are made up. The demo loads into a mock of the Base.com API. The Base.com and Shopify connectors are written from the published API docs and tested against fake servers. They have not been run against a live account.
+**Status: v0.3, in progress.** The brand and its data are made up.
+
+> **Base.com and Shopify have only been tested on fake servers.** The connectors follow the published API docs, but nothing here has run against a live Base.com or Shopify account. The console loads into a mock on your own computer.
 
 ![Every check passing after review and load](docs/2-go.png)
 
@@ -10,16 +12,19 @@ A small console for moving a direct-to-consumer brand's catalogue, stock, open o
 
 - **Reads** a folder of CSV files or one Excel workbook.
 - **Checks** the catalogue: duplicate SKUs, HSN codes, GST rates, variants without a parent, bundles with unknown parts, bad stock and price conflicts.
-- **Size check:** the size in the SKU must match the size in the product name and store listing. If a listing is under the wrong size's SKU, its orders and returns are questioned too.
+- **Size check:** the size in the SKU must match the size in the product name and store listing. If a listing is under the wrong size's SKU, its orders and returns are questioned too. A suggested SKU never has a different size or pack count.
 - **Pack-size conversion:** stock counted in cartons is turned into pieces with the pack size. No pack size means a person decides.
 - **Returns:** sellable goods go back into stock once. Damaged goods and goods in transit do not.
 - **Orders:** several items per order, duplicates, overselling, and cancelled cash-on-delivery orders. One doubtful line holds the whole order.
 - **Review queue:** each problem is fixed or left out, and every fix is checked again.
 - **Load:** resumes after an outage without creating duplicates. Orders wait until the review is finished.
-- **Reasons:** every mismatch between source and target comes with its likely cause.
+- **Reasons:** stock is read back from the target, and each gap is matched to a cause by its numbers: duplicate SKU, combo pack not broken into parts, size mix-up, missed return, orders placed after the export, cartons counted as pieces, or open orders already taken off. If two fit, it says "Unknown" and shows both.
+- **Packing:** when an order becomes packed, it creates the invoice, then the label, then moves the order to ready to ship. If a step fails, it stops and the order goes on a "needs attention" list with the reason. Running it again never creates a second invoice or label.
 - **Go/no-go gate and rollback.** Rollback removes only what this tool created.
 
 ![Mismatches with reasons, after a simulated API outage](docs/3-mismatches.png)
+
+![Packing, with two orders that need attention](docs/4-packing.png)
 
 ## Test results
 
@@ -43,7 +48,7 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5180. To try Excel, upload `data/sample.xlsx`. To start over, stop the API and delete `cutover.db` and `cutover.xlsx`. Do the same when coming from v0.1.
+Open http://localhost:5180. To try Excel, upload `data/sample.xlsx`. To start over, stop the API and delete `cutover.db` and `cutover.xlsx`. Do the same when coming from an older version.
 
 Run the tests with `.venv\Scripts\python -m pytest`.
 
@@ -72,6 +77,7 @@ Shopify gives access to the last 60 days of orders by default.
 | `backend/sources.py` | Reads CSV and Excel |
 | `backend/engine.py` | Checks, SKU mapping, pack-size conversion, returns |
 | `backend/cutover.py` | Decisions, load, reconciliation, gate, rollback (SQLite) |
+| `backend/packing.py` | Invoice, label and status steps for packed orders |
 | `backend/base_api.py`, `mock_base.py` | Base.com connector and its stand-in |
 | `backend/shopify.py` | Shopify reader |
 | `backend/app.py` | FastAPI endpoints |
@@ -85,6 +91,10 @@ Shopify gives access to the last 60 days of orders by default.
 - Letter sizes only (S to 5XL), not waist or shoe sizes.
 - A saved decision cannot be undone in the console.
 - Base.com loads into one warehouse and one price group.
+- Packing is switched off when a live Base.com token is set, because it would create real invoices and labels. The steps exist in the connector but have only run on the fake server.
+- Packing starts from the console. Nothing yet watches Base.com for orders packed there.
+- A stock gap with two causes at once, such as a missed return plus a size mix-up, is reported as having no known cause.
+- "Orders placed after the export" uses the time the sheets were saved.
 
 ## Next
 

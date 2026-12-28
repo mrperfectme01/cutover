@@ -47,8 +47,28 @@ Rows flagged that had no mistake planted on them: {'SIZE_MISMATCH': 405, 'RETURN
 
 - **The high score is expected.** The mistakes and the rules were written together, so this shows the rules work as intended. It does not predict the score on a real brand's sheets.
 - **Believable mistakes get through.** Nothing in the sheets contradicts them. Only a physical count or a second source would catch them. The one "caught" row was flagged for an unrelated reason.
-- **The 10 misses were not loaded either.** Eight of those rows were flagged for a wrong size first. The other two are orders for items already on hold.
+- **None of the 10 missed mistakes was loaded.** Each was hidden behind another problem and shows up once that one is fixed. They are listed below.
 - **Did not arrive** means held for a person (Cutover) or dropped because the SKU did not match exactly (plain import). The generator writes about 20% of listing SKUs in a different format, which drives most of the plain import's lost orders.
 - **Plain import is a model:** exact SKU match, last row wins, numbers taken as written, returns ignored. It is not Base.com's own importer, which has not been tested.
 - **Order figures count what passes the checks.** The console also holds all orders until the review queue is empty.
 - **Rows flagged without a planted mistake** are knock-on effects. For example, a listing under the wrong size's SKU puts that size's orders in doubt too. Clean data sets raise no flags.
+
+## The 10 missed mistakes
+
+A miss means the planted problem was not the one reported for its row. The checks report one problem at a time per order or return row, so a second problem on the same row waits its turn. Row numbers match the generated sheets.
+
+| # | Data set | Row | Record | Planted mistake | What hid it |
+|---|---|---|---|---|---|
+| 1 | 2 | returns 25 | R431, HO09-M | Return for an unknown order | Size: listing title says L |
+| 2 | 4 | orders 16 | shopify 5006, HO12-M | Order larger than stock | Size: listing title says L |
+| 3 | 4 | orders 687 | shopify 5342, SH46-M | Order larger than stock | Size: listing title says L |
+| 4 | 6 | returns 6 | R138, TE52-M | Return for an unknown order | Size: listing title says L |
+| 5 | 7 | orders 435 | shopify 5207, SH46-M | Order larger than stock | Size: listing title says L |
+| 6 | 8 | orders 587 | woocommerce 5300, SH34-XL | Order larger than stock | Product on hold: its stock count is -256 |
+| 7 | 10 | orders 569 | woocommerce 5286, SH03-L | Order larger than stock | Product on hold: its stock count is -286 |
+| 8 | 16 | orders 1196 | shopify 5601, HO04-M | Order larger than stock | Size: listing title says L |
+| 9 | 18 | returns 37 | R657, HO48-M | Return without a condition | Size: listing title says L |
+| 10 | 19 | returns 11 | R166, HO09-M | Return without a condition | Size: listing title says L |
+
+- **Eight rows** carry the SKU of a listing that is itself under the wrong size. Until someone says which size it is, there is no right stock figure or order line to check against.
+- **Two orders** (6 and 7) are the only ones with no flag on their own row. Nothing can be compared with a negative stock count. The product is flagged and the order is held with it.
