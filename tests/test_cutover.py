@@ -195,8 +195,74 @@ def test_title_can_rule_a_suggestion_out():
 
 def test_safe_suggestions_still_work():
     assert suggestion("TSHRT-WHT-M", "TS-WHT-L", "TS-WHT-M") == "TS-WHT-M"
-    assert suggestion("TSHBLKXL", "TS-BLK-L", "TS-BLK-XL") == "TS-BLK-XL"
+    assert suggestion("TSHBLKXL", "TS-BLK-L", "TS-BLK-XL", title="Black tee XL") == "TS-BLK-XL"
+    assert suggestion("TSHBLKXL", "TS-BLK-L", "TS-BLK-XL") is None  # run together, so the colour is not clear
+    assert suggestion("TS-BLACK-M", "TS-BLU-M", "TS-BLK-M") == "TS-BLK-M"
     assert suggestion("SOCKS-3PK", "SOCK-6PK", "SOCK-3PK") == "SOCK-3PK"
+
+
+# Colour check
+
+def test_blue_listing_never_gets_black_as_a_suggestion():
+    assert suggestion("TS-BLU-M", "TS-BLK-M", title="Tee - Blue - M") is None
+
+
+@pytest.mark.parametrize("entity", ["listings", "orders"])
+def test_unreadable_colour_code_gets_no_suggestion(entity):
+    assert suggestion("CAP-REG", "CAP-RED", entity=entity) is None
+    assert suggestion("TS-BLX-M", "TS-BLK-M", entity=entity) is None
+    assert suggestion("TS-TEL-M", "TS-TEA-M", entity=entity) is None  # codes the colour list does not know
+
+
+@pytest.mark.parametrize("entity", ["listings", "orders"])
+@pytest.mark.parametrize("join", ["-", "_", " ", ""])
+def test_no_colour_is_ever_suggested_for_another(join, entity):
+    for listed, name in engine.COLOURS.items():
+        others = [f"TS-{code}-M" for code, other in engine.COLOURS.items() if other != name]
+        assert suggestion(join.join(["TS", listed, "M"]), *others, entity=entity) is None
+
+
+def test_title_colour_can_rule_a_suggestion_out():
+    assert suggestion("TSH-BLK-M", "TS-BLK-M", title="Tee Navy Blue M") is None
+    assert suggestion("TSH-BLU-M", "TS-BLU-M", title="Tee Light Blue M") is None
+    assert suggestion("TSH-BLK-M", "TS-BLK-M", title="Tee Black M") == "TS-BLK-M"
+
+
+@pytest.mark.parametrize("sku, name, flagged", [
+    ("TS-BLK-M", "Tee Blue / M", True), ("TS-NVY-M", "Tee Black / M", True), ("TS-NVY-M", "Tee Navy Blue / M", False),
+    ("TS-BLU-M", "Tee Light Blue / M", False), ("TS-GRY-M", "Tee Gray / M", False), ("TS-BLK-M", "Tee Black and White / M", False),
+    ("TS-XYZ-M", "Tee Blue / M", False), ("TS-BLK-M", "Tee / M", False)])
+def test_catalogue_row_whose_sku_and_name_disagree_on_colour(sku, name, flagged):
+    src = source(sku=sku, name=name)
+    src["inventory"][0]["sku"] = sku
+    result = engine.evaluate(src)
+    assert [i["code"] for i in result["issues"]] == ["COLOUR_MISMATCH"] * flagged
+    assert len(result["products"]) == (not flagged)
+
+
+def test_reviewer_can_confirm_a_colour_name(conn):
+    src = source(sku="TS-BLK-M", name="Orange Juice Tee / M")
+    src["inventory"][0]["sku"] = "TS-BLK-M"
+    cutover.decide(conn, src, "t", "catalogue", 2, "name", "Orange Juice Tee / M")
+    assert not cutover.evaluate(conn, src)["issues"]
+
+
+def coloured(*titles):
+    """Black and blue tees; each title is a store listing under the black SKU, with one order."""
+    src = source([dict(sku="T-BLK-M")])
+    src["catalogue"] = [{**src["catalogue"][0], "row": n, "sku": f"T-{c}-M", "name": f"Tee {name} / M"} for n, c, name in ((2, "BLK", "Black"), (3, "BLU", "Blue"))]
+    src["inventory"] = [{**src["inventory"][0], "row": n, "sku": f"T-{c}-M"} for n, c in ((2, "BLK"), (3, "BLU"))]
+    src["listings"] = [dict(row=n, channel="shopify", sku="T-BLK-M", title=t, price="100") for n, t in enumerate(titles, 2)]
+    return [(i["entity"], i["row"], i["code"], i["suggestion"]) for i in engine.evaluate(src)["issues"]]
+
+
+def test_listing_under_the_wrong_colour_also_questions_its_orders():
+    assert coloured("Tee - Blue - M") == [("listings", 2, "COLOUR_MISMATCH", "T-BLU-M"), ("orders", 2, "COLOUR_MISMATCH", "T-BLU-M")]
+
+
+def test_order_that_could_be_either_colour_gets_no_suggestion():
+    assert coloured("Tee - Black - M", "Tee - Blue - M") == [
+        ("listings", 3, "COLOUR_MISMATCH", "T-BLU-M"), ("orders", 2, "COLOUR_MISMATCH", None)]
 
 
 def test_wrong_size_suggestion_keeps_the_colour():

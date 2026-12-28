@@ -11,6 +11,16 @@ EXCLUDE = "*"  # decision field that means "leave this row out"
 SIZES = {"XS": "XS", "S": "S", "SMALL": "S", "M": "M", "MEDIUM": "M", "L": "L", "LARGE": "L", "XL": "XL",
          "XXL": "XXL", "2XL": "XXL", "XXXL": "3XL", "3XL": "3XL", "4XL": "4XL", "5XL": "5XL"}
 
+# shortcut: common names and codes only. An unknown code is treated as unclear, so it never gets a suggestion
+COLOURS = {code: name for name, codes in {
+    "black": "BLACK BLK", "white": "WHITE WHT", "grey": "GREY GRAY GRY", "navy": "NAVY NVY", "blue": "BLUE BLU",
+    "red": "RED", "green": "GREEN GRN", "olive": "OLIVE OLV", "yellow": "YELLOW YEL YLW", "pink": "PINK PNK",
+    "purple": "PURPLE PUR", "orange": "ORANGE ORG", "brown": "BROWN BRN", "beige": "BEIGE BGE", "maroon": "MAROON MRN",
+    "teal": "TEAL", "cream": "CREAM CRM", "khaki": "KHAKI KHK", "natural": "NATURAL NAT", "gold": "GOLD GLD",
+    "silver": "SILVER SLV", "charcoal": "CHARCOAL", "mustard": "MUSTARD", "lavender": "LAVENDER", "tan": "TAN",
+    "burgundy": "BURGUNDY", "peach": "PEACH", "mint": "MINT", "ivory": "IVORY"}.items() for code in codes.split()}
+SHADES = {"LIGHT", "DARK", "SKY", "ROYAL", "OFF", "NAVY"}
+
 
 def norm(sku):
     return re.sub(r"[^A-Z0-9]", "", (sku or "").upper())
@@ -44,8 +54,53 @@ def pack_count(text):
     return int(next(filter(None, m.groups()))) if m else None
 
 
+def colours(text):
+    """Colours named in a SKU or title. 'Light Blue' is its own colour; 'Navy Blue' is navy."""
+    found, words = set(), tokens(text)
+    for before, word in zip([""] + words, words):
+        if word in COLOURS:
+            if before == "NAVY" and COLOURS[word] == "blue":
+                continue
+            shade = f"{before.lower()} " if before in SHADES - {"NAVY"} else ""
+            found.add(shade + COLOURS[word])
+    return found
+
+
+def disagree(a, b):
+    """Both name a colour and they share none. A shade does not count: BLU and 'Light Blue' agree."""
+    a, b = ({c.split()[-1] for c in x} for x in (a, b))
+    return bool(a and b and not a & b)
+
+
+def clash(title, item):
+    """What a listing title says that its catalogue item does not: ('size', 'L'), ('colour', 'blue') or None."""
+    size = title_size(title)
+    if size and sku_size(item["sku"]) not in (None, size):
+        return "size", size
+    if disagree(colours(title), colours(item["sku"]) or colours(item["name"])):
+        return "colour", " / ".join(sorted(colours(title)))
+    return None
+
+
+def same_style(a, b, kind):
+    """Do two SKUs differ only in their size, or only in their colour?"""
+    def rest(sku):
+        return tokens(sku)[:-1] if kind == "size" else [SIZES.get(t, t) for t in tokens(sku) if t not in COLOURS]
+    return rest(a) == rest(b)
+
+
+def same_ending(sku, candidate):
+    """Everything after the style code has to match, so a code we cannot read ('REG', 'BLX') is never guessed."""
+    def read(t):
+        return SIZES.get(t) or COLOURS.get(t) or t
+    said, tail = [read(t) for t in tokens(sku)], [read(t) for t in tokens(candidate)][1:]
+    if len(said) == len(tail) + 1:
+        return said[1:] == tail
+    return len(said) <= len(tail) and norm(sku).endswith(norm("".join(tokens(candidate)[1:])))
+
+
 def could_be(sku, title, candidate):
-    """May this catalogue row be suggested for this SKU? Never across sizes, pack counts or model numbers.
+    """May this catalogue row be suggested for this SKU? Never across colours, sizes, pack counts or model numbers.
     When either side does not say, the answer is no: no suggestion is safer than a wrong one."""
     size, joined = sku_size(candidate["sku"]), norm(sku)
     said = {sku_size(sku), title_size(title)} - {None}
@@ -58,7 +113,9 @@ def could_be(sku, title, candidate):
 
     def numbers(text):
         return re.findall("[0-9]+", " ".join(t for t in tokens(text) if t not in SIZES))
-    return said == {size} - {None} and packs == {pack} - {None} and numbers(sku) == numbers(candidate["sku"])
+    return (said == {size} - {None} and packs == {pack} - {None} and numbers(sku) == numbers(candidate["sku"])
+            and colours(sku) | colours(title) == colours(candidate["sku"]) | colours(candidate["name"])
+            and same_ending(sku, candidate["sku"]))
 
 
 def apply_decisions(src, decisions):
@@ -109,16 +166,29 @@ def evaluate(src):
         """What a sale or return of this SKU does to stock: a bundle moves its components."""
         return {k: (q or 0) * qty for k, q in parts_of[key].items()} or {key: qty}
 
-    # A listing whose title and SKU disagree on size makes its orders and returns doubtful: which size was it?
-    doubtful = {}
+    # A listing whose title and SKU disagree on size or colour makes its orders and returns doubtful: which was it?
+    doubtful, settled = {}, set()
     for r in src["listings"] + [x for x in src.get("left_out", []) if x["_entity"] == "listings"]:
         key = norm(r.get("_raw_sku", r["sku"]))
-        size = title_size(r["title"])
-        if key in catalogue and size and sku_size(catalogue[key]["sku"]) not in (None, size):
-            if not (confirmed(r, "sku") and norm(r["sku"]) == key):
-                stem = tokens(catalogue[key]["sku"])[:-1]  # same style and colour, only the size differs
-                doubtful[r["channel"], key] = (size, next(
-                    (c["sku"] for c in catalogue.values() if tokens(c["sku"])[:-1] == stem and sku_size(c["sku"]) == size), None))
+        if key not in catalogue:
+            continue
+        item, found = catalogue[key], clash(r["title"], catalogue[key])
+        if not found or (confirmed(r, "sku") and norm(r["sku"]) == key):
+            settled.add((r["channel"], key))
+            continue
+        kind, says = found
+        other = next((c["sku"] for c in catalogue.values() if c is not item and same_style(c["sku"], item["sku"], kind)
+                      and (sku_size(c["sku"]) == says if kind == "size" else colours(c["sku"]) == colours(r["title"]))
+                      and not clash(r["title"], c)), None)
+        doubtful[r["channel"], key] = (kind, says, other)
+
+    def doubt(entity, r, key, what):
+        """Flag an order or return that came through a doubtful listing."""
+        kind, says, other = doubtful[r["channel"], key]
+        # If a correct listing uses this SKU too, the order could be for either one, so do not lean to a side.
+        flag(entity, r, f"{kind.upper()}_MISMATCH", "sku", f"{what} as {r['sku']}, but that listing's title says {says}",
+             None if (r["channel"], key) in settled else other)
+        return other
 
     # Pack-size conversion: stock counted in cartons becomes pieces, using the catalogue's pack size.
     counted, bad_count, no_pack = Counter(), set(), set()
@@ -156,9 +226,7 @@ def evaluate(src):
             flag("returns", r, "UNMAPPED_SKU", "sku", f"Returned item {r['sku']} has no sellable match", closest(r["sku"]))
             continue
         if (r["channel"], key) in doubtful and not confirmed(r, "sku"):
-            size, other = doubtful[r["channel"], key]
-            flag("returns", r, "SIZE_MISMATCH", "sku", f"Returned as {r['sku']}, but that listing's title says {size}", other)
-            held.add(norm(other))  # either size's stock could be the wrong one
+            held.add(norm(doubt("returns", r, key, "Returned")))  # either one's stock could be wrong
         elif seen_returns[r["return_id"]] > 1:
             flag("returns", r, "DUPLICATE_RETURN", "return_id", f"Return {r['return_id']} appears more than once")
         elif not sold:
@@ -190,6 +258,9 @@ def evaluate(src):
             a, b = sku_size(r["sku"]), title_size(r["name"])
             if a and b and a != b and not confirmed(r, "name"):
                 flag("catalogue", r, "SIZE_MISMATCH", "name", f"SKU says {a}, name says {b}: {r['name']}", r["name"])
+            a, b = colours(r["sku"]), colours(r["name"])
+            if disagree(a, b) and not confirmed(r, "name"):
+                flag("catalogue", r, "COLOUR_MISMATCH", "name", f"SKU says {' / '.join(sorted(a))}, name says {' / '.join(sorted(b))}: {r['name']}", r["name"])
             if not whole(r["price"]):
                 flag("catalogue", r, "BAD_PRICE", "price", "Price is missing or not a whole rupee amount")
             if not re.fullmatch(r"[0-9]{4}([0-9]{2}){0,2}", r["hsn"].strip()):
@@ -228,10 +299,10 @@ def evaluate(src):
             mapping["review"] += 1
             flag("listings", r, "UNMAPPED_SKU", "sku", f"{r['channel']} listing has no catalogue match", closest(r["sku"], r["title"]))
             continue
-        if (r["channel"], key) in doubtful and not confirmed(r, "sku") and title_size(r["title"]) != sku_size(catalogue[key]["sku"]):
+        if clash(r["title"], catalogue[key]) and not confirmed(r, "sku"):
             mapping["review"] += 1
-            size, other = doubtful[r["channel"], key]
-            flag("listings", r, "SIZE_MISMATCH", "sku", f"SKU {r['sku']}, but the title says {size}: {r['title']}", other)
+            kind, says, other = doubtful[r["channel"], key]
+            flag("listings", r, f"{kind.upper()}_MISMATCH", "sku", f"SKU {r['sku']}, but the title says {says}: {r['title']}", other)
             continue
         master = catalogue[key]
         mapping["exact" if r["sku"] == master["sku"] else "auto"] += 1
@@ -287,8 +358,7 @@ def evaluate(src):
             elif key not in catalogue or key in parents:
                 flag("orders", r, "UNMAPPED_SKU", "sku", f"Order line {r['sku']} has no sellable match", closest(r["sku"]))
             elif (channel, key) in doubtful and not confirmed(r, "sku"):
-                size, other = doubtful[channel, key]
-                flag("orders", r, "SIZE_MISMATCH", "sku", f"Ordered as {r['sku']}, but that listing's title says {size}", other)
+                doubt("orders", r, key, "Ordered")
             elif not qty or price is None:
                 flag("orders", r, "BAD_ORDER_LINE", "unit_price" if qty else "qty", "Quantity or price is not a valid number")
             elif more := next((k for k, q in pieces(key, qty).items() if k in stock and k not in unsure and q > stock[k]), None):

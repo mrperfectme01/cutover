@@ -26,7 +26,7 @@ function Issue({ issue, busy, onDecide }) {
       <td>{issue.message}</td>
       <td className="actions">
         <input aria-label={`New ${issue.field} for ${where}`} placeholder={issue.field} value={value} onChange={e => setValue(e.target.value)} />
-        <button disabled={busy || (value === issue.value && issue.code !== 'SIZE_MISMATCH')} onClick={() => onDecide(issue, value)}>Save fix</button>
+        <button disabled={busy || (value === issue.value && !issue.code.endsWith('_MISMATCH'))} onClick={() => onDecide(issue, value)}>Save fix</button>
         <button disabled={busy} className="quiet" onClick={() => onDecide(issue, null)}>Leave out</button>
       </td>
     </tr>
