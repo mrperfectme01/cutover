@@ -10,9 +10,10 @@ A small console for moving a direct-to-consumer brand's catalogue, stock, open o
 
 ## What works
 
-- **Reads** a folder of CSV files or one Excel workbook.
+- **Reads** a folder of CSV files or one Excel workbook. Titles and blank rows above the header are skipped, and row numbers still match the sheet.
 - **Checks** the catalogue: duplicate SKUs, HSN codes, GST rates, variants without a parent, bundles with unknown parts, bad stock and price conflicts.
 - **Size check:** the size in the SKU must match the size in the product name and store listing. If a listing is under the wrong size's SKU, its orders and returns are questioned too. A suggested SKU never has a different size or pack count.
+- **Colour check:** the same for colour. If a colour differs or cannot be read, there is no suggestion.
 - **Pack-size conversion:** stock counted in cartons is turned into pieces with the pack size. No pack size means a person decides.
 - **Returns:** sellable goods go back into stock once. Damaged goods and goods in transit do not.
 - **Orders:** several items per order, duplicates, overselling, and cancelled cash-on-delivery orders. One doubtful line holds the whole order.

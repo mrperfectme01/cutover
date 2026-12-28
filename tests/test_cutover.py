@@ -2,6 +2,7 @@ import json
 import random
 
 import pytest
+from openpyxl import load_workbook
 
 from backend import cutover, engine
 from backend.mock_base import BaseDown, BaseRejected, MockBase
@@ -278,6 +279,34 @@ def test_wrong_size_suggestion_keeps_the_colour():
 
 def test_excel_sample_reads_the_same_as_the_csv_files():
     assert read_sources("data/sample.xlsx") == read_sources("data")
+
+
+def test_header_below_title_and_blank_rows_keeps_sheet_row_numbers(tmp_path):
+    book = load_workbook("data/sample.xlsx")
+    above = {"Catalogue": 3, "Inventory": 1, "Listings": 0, "Orders": 5, "Returns": 2}
+    for sheet in book:
+        if above[sheet.title]:  # openpyxl loses cells when asked to insert 0 rows
+            sheet.insert_rows(1, above[sheet.title])
+            sheet["A1"] = "Stock list, sku and price, December"  # mentions column names, but is not the header
+            sheet.merge_cells("A1:D1")
+        sheet.insert_cols(1)  # and an empty first column
+    book["Orders"].insert_rows(9)  # a blank row among the data
+    book.save(tmp_path / "x.xlsx")
+
+    plain, shifted = read_sources("data"), read_sources(tmp_path / "x.xlsx")
+    for entity, rows in shifted.items():
+        sheet = book[entity.capitalize()]
+        header = next(r for r in sheet.iter_rows(values_only=True) if "sku" in r)
+        for before, r in zip(plain[entity], rows, strict=True):
+            assert {k: v for k, v in r.items() if k not in ("row", "")} == {k: v for k, v in before.items() if k != "row"}
+            assert str(sheet.cell(r["row"], header.index("sku") + 1).value) == r["sku"]  # the number points at that row
+    assert [r["row"] for r in shifted["catalogue"]][:2] == [5, 6] and [r["row"] for r in shifted["orders"]][:3] == [7, 8, 10]
+
+
+def test_missing_column_is_named_even_below_a_title(tmp_path):
+    (tmp_path / "catalogue.csv").write_text("My sheet\n\nsku,name,parent_sku,components,hsn,price\nA,B,,,6109,5\n")
+    with pytest.raises(SourceError, match="missing column gst_rate$"):
+        read_sources(tmp_path)
 
 
 def test_bad_files_are_refused(tmp_path):

@@ -34,13 +34,15 @@ def cell_text(cell):
 
 
 def table(entity, lines):
-    """lines: lists of text, header first. Row numbers match the sheet, so a reviewer can find the row."""
-    header = [h.strip().lower() for h in (lines[0] if lines else [])]
-    missing = [c for c in REQUIRED[entity] if c not in header]
-    if missing:
-        raise SourceError(f"{entity}: missing column {', '.join(missing)}")
-    rows = []
-    for number, line in enumerate(lines[1:], start=2):
+    """lines: lists of text. The header is the first row that has every column, so titles and blank rows above it are
+    skipped. Row numbers still count from the top of the sheet, so a reviewer can find the row."""
+    headers = [[h.strip().lower() for h in line] for line in lines]
+    gaps = [[c for c in REQUIRED[entity] if c not in h] for h in headers]
+    if [] not in gaps:
+        raise SourceError(f"{entity}: missing column {', '.join(min(gaps, key=len, default=REQUIRED[entity]))}")
+    top = gaps.index([])
+    header, rows = headers[top], []
+    for number, line in enumerate(lines[top + 1:], start=top + 2):
         if any(line):
             row = dict.fromkeys(OPTIONAL.get(entity, []), "") | dict.fromkeys(header, "") | dict(zip(header, line))
             if "channel" in row:
