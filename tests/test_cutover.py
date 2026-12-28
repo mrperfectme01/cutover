@@ -75,6 +75,14 @@ def test_pack_size_conversion_turns_cartons_into_pieces():
     assert engine.evaluate(source(qty="3", unit="carton", pack_size="12"))["products"][0]["stock"] == 36
 
 
+def test_overselling_shows_once_a_person_types_the_stock_even_if_the_product_is_still_on_hold(conn):
+    src = source([dict(qty="99")], unit="carton", hsn="")
+    cutover.decide(conn, src, "t", "catalogue", 2, "pack_size", "")
+    assert {i["code"] for i in cutover.evaluate(conn, src)["issues"]} == {"NO_PACK_SIZE", "MISSING_HSN"}
+    fixed = engine.apply_decisions(src, {("catalogue", 2, "stock"): "50"})
+    assert {i["code"] for i in engine.evaluate(fixed)["issues"]} == {"MISSING_HSN", "OVERSOLD"}
+
+
 def test_overselling_is_flagged():
     result = engine.evaluate(source([dict(qty="4"), dict(qty="2")]))
     assert [i["code"] for i in result["issues"]] == ["OVERSOLD"] and len(result["orders"]) == 1
@@ -133,7 +141,7 @@ def sized():
 def test_wrong_size_listing_also_questions_its_orders(conn):
     src = sized()
     assert [(i["entity"], i["code"], i["suggestion"]) for i in cutover.evaluate(conn, src)["issues"]] == [
-        ("listings", "SIZE_MISMATCH", "T-L"), ("orders", "SIZE_MISMATCH", "T-L")]
+        ("listings", "SIZE_MISMATCH", "T-L"), ("orders", "SIZE_MISMATCH", None)]
     cutover.decide(conn, src, "t", "listings", 2, "sku", "T-L")
     assert [i["entity"] for i in cutover.evaluate(conn, src)["issues"]] == ["orders"]  # still asks about the order
     cutover.decide(conn, src, "t", "orders", 2, "sku", "T-M")  # the reviewer may confirm the SKU as it is
@@ -258,12 +266,28 @@ def coloured(*titles):
 
 
 def test_listing_under_the_wrong_colour_also_questions_its_orders():
-    assert coloured("Tee - Blue - M") == [("listings", 2, "COLOUR_MISMATCH", "T-BLU-M"), ("orders", 2, "COLOUR_MISMATCH", "T-BLU-M")]
+    assert coloured("Tee - Blue - M") == [("listings", 2, "COLOUR_MISMATCH", None), ("orders", 2, "COLOUR_MISMATCH", None)]
 
 
-def test_order_that_could_be_either_colour_gets_no_suggestion():
+def test_two_wrong_listings_on_one_sku_each_keep_their_own_reason():
+    src = sized()
+    src["listings"].append(dict(row=3, channel="shopify", sku="T-M", title="Tee XL", price="100"))
+    issues = [(i["entity"], i["row"], i["suggestion"], i["message"]) for i in engine.evaluate(src)["issues"]]
+    assert issues == [("listings", 2, "T-L", "SKU T-M, but the title says L: Tee L"), ("listings", 3, None, "SKU T-M, but the title says XL: Tee XL"),
+                      ("orders", 2, None, "Ordered as T-M, but that listing's title says L or XL")]
+
+
+def test_right_listing_is_left_alone_when_another_has_the_wrong_colour():
     assert coloured("Tee - Black - M", "Tee - Blue - M") == [
-        ("listings", 3, "COLOUR_MISMATCH", "T-BLU-M"), ("orders", 2, "COLOUR_MISMATCH", None)]
+        ("listings", 3, "COLOUR_MISMATCH", None), ("orders", 2, "COLOUR_MISMATCH", None)]
+
+
+def test_mistyped_order_is_not_pointed_at_a_sku_that_is_in_doubt():
+    src = sized()
+    src["orders"][0]["sku"] = "TT-M"
+    assert [i["suggestion"] for i in engine.evaluate(src)["issues"] if i["entity"] == "orders"] == [None]
+    src["listings"][0]["title"] = "Tee M"
+    assert [i["suggestion"] for i in engine.evaluate(src)["issues"]] == ["T-M"]
 
 
 def test_wrong_size_suggestion_keeps_the_colour():
@@ -432,6 +456,12 @@ def test_clean_generated_data_has_no_false_alarms_and_matches_the_generators_ans
     result = engine.evaluate(src)
     assert not result["issues"]
     assert all(c["right"] == c["total"] and not c["wrong"] for c in planted.compare(result, truth).values())
+
+
+def test_no_suggestion_is_ever_wrong_on_generated_data():
+    for seed in range(100, 106):
+        _, advice, *_ = planted.run(seed)
+        assert advice["right"] and not advice["wrong"]
 
 
 def test_only_believable_mistakes_get_through():

@@ -157,8 +157,8 @@ def evaluate(src):
     parents = {norm(r["parent_sku"]) for r in src["catalogue"]} - {""}
     parts_of = {k: {norm(s): q for s, q in parse_components(r["components"]).items()} for k, r in catalogue.items()}
 
-    def closest(sku, title=""):
-        options = [k for k, c in catalogue.items() if k not in parents and could_be(sku, title, c)]
+    def closest(sku, title="", channel=None):
+        options = [k for k, c in catalogue.items() if k not in parents and could_be(sku, title, c) and (channel, k) not in doubtful]
         hit = difflib.get_close_matches(norm(sku), options, n=1, cutoff=0.75)
         return catalogue[hit[0]]["sku"] if hit else None
 
@@ -167,28 +167,33 @@ def evaluate(src):
         return {k: (q or 0) * qty for k, q in parts_of[key].items()} or {key: qty}
 
     # A listing whose title and SKU disagree on size or colour makes its orders and returns doubtful: which was it?
-    doubtful, settled = {}, set()
+    doubtful = defaultdict(list)
+
+    def wrong_listing(r, item):
+        """(kind, what the title says, the SKU it should probably have) or None"""
+        found = clash(r["title"], item)
+        if not found:
+            return None
+        kind, says = found
+        return kind, says, next((c["sku"] for c in catalogue.values() if c is not item and same_style(c["sku"], item["sku"], kind)
+                                 and (sku_size(c["sku"]) == says if kind == "size" else colours(c["sku"]) == colours(r["title"]))
+                                 and not clash(r["title"], c)), None)
+
     for r in src["listings"] + [x for x in src.get("left_out", []) if x["_entity"] == "listings"]:
         key = norm(r.get("_raw_sku", r["sku"]))
         if key not in catalogue:
             continue
-        item, found = catalogue[key], clash(r["title"], catalogue[key])
-        if not found or (confirmed(r, "sku") and norm(r["sku"]) == key):
-            settled.add((r["channel"], key))
-            continue
-        kind, says = found
-        other = next((c["sku"] for c in catalogue.values() if c is not item and same_style(c["sku"], item["sku"], kind)
-                      and (sku_size(c["sku"]) == says if kind == "size" else colours(c["sku"]) == colours(r["title"]))
-                      and not clash(r["title"], c)), None)
-        doubtful[r["channel"], key] = (kind, says, other)
+        found = wrong_listing(r, catalogue[key])
+        if found and not (confirmed(r, "sku") and norm(r["sku"]) == key):
+            doubtful[r["channel"], key].append(found)
 
     def doubt(entity, r, key, what):
-        """Flag an order or return that came through a doubtful listing."""
-        kind, says, other = doubtful[r["channel"], key]
-        # If a correct listing uses this SKU too, the order could be for either one, so do not lean to a side.
-        flag(entity, r, f"{kind.upper()}_MISMATCH", "sku", f"{what} as {r['sku']}, but that listing's title says {says}",
-             None if (r["channel"], key) in settled else other)
-        return other
+        """Flag an order or return that came through a doubtful listing. Returns every SKU it could really be.
+        There is no suggestion: the order says one thing and the listing another, so only a person can tell."""
+        found = doubtful[r["channel"], key]
+        says = " or ".join(dict.fromkeys(f"{says}" for _, says, _ in found))
+        flag(entity, r, f"{found[0][0].upper()}_MISMATCH", "sku", f"{what} as {r['sku']}, but that listing's title says {says}")
+        return [other for _, _, other in found if other]
 
     # Pack-size conversion: stock counted in cartons becomes pieces, using the catalogue's pack size.
     counted, bad_count, no_pack = Counter(), set(), set()
@@ -223,10 +228,10 @@ def evaluate(src):
         sent_back[line] += qty or 0
         before = len(issues)
         if key not in catalogue or key in parents:
-            flag("returns", r, "UNMAPPED_SKU", "sku", f"Returned item {r['sku']} has no sellable match", closest(r["sku"]))
+            flag("returns", r, "UNMAPPED_SKU", "sku", f"Returned item {r['sku']} has no sellable match", closest(r["sku"], channel=r["channel"]))
             continue
         if (r["channel"], key) in doubtful and not confirmed(r, "sku"):
-            held.add(norm(doubt("returns", r, key, "Returned")))  # either one's stock could be wrong
+            held.update(norm(s) for s in doubt("returns", r, key, "Returned"))  # any of their stock could be wrong
         elif seen_returns[r["return_id"]] > 1:
             flag("returns", r, "DUPLICATE_RETURN", "return_id", f"Return {r['return_id']} appears more than once")
         elif not sold:
@@ -277,6 +282,7 @@ def evaluate(src):
                     break
             if key and not parts and key not in parents:
                 if confirmed(r, "stock"):  # typed in by a reviewer, in pieces; returns still apply on top
+                    unsure.discard(key)
                     counted[key] = whole(r["stock"]) or 0
                     ok = whole(r["stock"]) is not None
                 elif key in no_pack:
@@ -299,10 +305,12 @@ def evaluate(src):
             mapping["review"] += 1
             flag("listings", r, "UNMAPPED_SKU", "sku", f"{r['channel']} listing has no catalogue match", closest(r["sku"], r["title"]))
             continue
-        if clash(r["title"], catalogue[key]) and not confirmed(r, "sku"):
+        wrong = None if confirmed(r, "sku") else wrong_listing(r, catalogue[key])
+        if wrong:
             mapping["review"] += 1
-            kind, says, other = doubtful[r["channel"], key]
-            flag("listings", r, f"{kind.upper()}_MISMATCH", "sku", f"SKU {r['sku']}, but the title says {says}: {r['title']}", other)
+            kind, says, other = wrong
+            flag("listings", r, f"{kind.upper()}_MISMATCH", "sku", f"SKU {r['sku']}, but the title says {says}: {r['title']}",
+                 other if kind == "size" else None)
             continue
         master = catalogue[key]
         mapping["exact" if r["sku"] == master["sku"] else "auto"] += 1
@@ -356,7 +364,7 @@ def evaluate(src):
             elif seen[channel, order_id, key] > 1:
                 flag("orders", r, "DUPLICATE_ORDER", "order_id", f"{channel} order {order_id} has {r['sku']} more than once")
             elif key not in catalogue or key in parents:
-                flag("orders", r, "UNMAPPED_SKU", "sku", f"Order line {r['sku']} has no sellable match", closest(r["sku"]))
+                flag("orders", r, "UNMAPPED_SKU", "sku", f"Order line {r['sku']} has no sellable match", closest(r["sku"], channel=channel))
             elif (channel, key) in doubtful and not confirmed(r, "sku"):
                 doubt("orders", r, key, "Ordered")
             elif not qty or price is None:
