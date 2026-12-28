@@ -120,7 +120,7 @@ def evaluate(src):
                 doubtful[r["channel"], key] = (size, next(
                     (c["sku"] for c in catalogue.values() if tokens(c["sku"])[:-1] == stem and sku_size(c["sku"]) == size), None))
 
-    # Stock counts. Cartons are turned into pieces with the catalogue's pack size.
+    # Pack-size conversion: stock counted in cartons becomes pieces, using the catalogue's pack size.
     counted, bad_count, no_pack = Counter(), set(), set()
     for r in src["inventory"]:
         key, qty, unit = norm(r["sku"]), whole(r["qty"]), (r.get("unit") or "piece").lower()

@@ -70,7 +70,7 @@ def test_title_size(text, size):
     assert engine.title_size(text) == size
 
 
-def test_cartons_become_pieces():
+def test_pack_size_conversion_turns_cartons_into_pieces():
     assert engine.evaluate(source(qty="3", unit="carton", pack_size="12"))["products"][0]["stock"] == 36
 
 

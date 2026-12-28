@@ -11,7 +11,7 @@ A small console for moving a direct-to-consumer brand's catalogue, stock, open o
 - **Reads** a folder of CSV files or one Excel workbook.
 - **Checks** the catalogue: duplicate SKUs, HSN codes, GST rates, variants without a parent, bundles with unknown parts, bad stock and price conflicts.
 - **Size check:** the size in the SKU must match the size in the product name and store listing. If a listing is under the wrong size's SKU, its orders and returns are questioned too.
-- **Packing rule:** stock counted in cartons is turned into pieces with the pack size. No pack size means a person decides.
+- **Pack-size conversion:** stock counted in cartons is turned into pieces with the pack size. No pack size means a person decides.
 - **Returns:** sellable goods go back into stock once. Damaged goods and goods in transit do not.
 - **Orders:** several items per order, duplicates, overselling, and cancelled cash-on-delivery orders. One doubtful line holds the whole order.
 - **Review queue:** each problem is fixed or left out, and every fix is checked again.
@@ -70,7 +70,7 @@ Shopify gives access to the last 60 days of orders by default.
 | Path | Purpose |
 |---|---|
 | `backend/sources.py` | Reads CSV and Excel |
-| `backend/engine.py` | Checks, SKU mapping, packing rule, returns |
+| `backend/engine.py` | Checks, SKU mapping, pack-size conversion, returns |
 | `backend/cutover.py` | Decisions, load, reconciliation, gate, rollback (SQLite) |
 | `backend/base_api.py`, `mock_base.py` | Base.com connector and its stand-in |
 | `backend/shopify.py` | Shopify reader |
