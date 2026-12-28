@@ -146,6 +146,58 @@ def test_leaving_the_listing_out_still_questions_its_orders(conn):
     assert [(i["entity"], i["code"]) for i in cutover.evaluate(conn, src)["issues"]] == [("orders", "SIZE_MISMATCH")]
 
 
+def suggestion(listed, *catalogue, title="", entity="listings"):
+    src = source([dict(sku=listed)] if entity == "orders" else ())
+    src["catalogue"] = [{**src["catalogue"][0], "row": n, "sku": s, "name": s} for n, s in enumerate(catalogue, 2)]
+    src["inventory"] = [{**src["inventory"][0], "row": n, "sku": s} for n, s in enumerate(catalogue, 2)]
+    if entity == "listings":
+        src["listings"] = [dict(row=2, channel="shopify", sku=listed, title=title, price="100")]
+    found = [i for i in engine.evaluate(src)["issues"] if i["entity"] == entity]
+    assert [i["code"] for i in found] == ["UNMAPPED_SKU"]
+    return found[0]["suggestion"]
+
+
+def test_xl_listing_never_gets_l_as_a_suggestion():
+    assert suggestion("TS-BLK-XL", "TS-BLK-L") is None
+
+
+@pytest.mark.parametrize("entity", ["listings", "orders"])
+@pytest.mark.parametrize("join", ["-", "_", " ", ""])
+def test_no_size_is_ever_suggested_for_another(join, entity):
+    codes = ["XS", "S", "M", "L", "XL", "XXL", "2XL", "3XL", "4XL", "5XL"]
+    for listed in codes:
+        others = [f"TS-BLK-{s}" for s in codes if engine.SIZES[s] != engine.SIZES[listed]]
+        assert suggestion(join.join(["TS", "BLK", listed]), *others, entity=entity) is None
+
+
+@pytest.mark.parametrize("entity", ["listings", "orders"])
+@pytest.mark.parametrize("listed, other", [
+    ("SOCK-6PK", "SOCK-3PK"), ("SOCK-3PK", "SOCK-6PK"), ("SOCK6PK", "SOCK3PK"), ("SOCK-6-PACK", "SOCK-3-PACK"),
+    ("SOCK-12PK", "SOCK-2PK"), ("SOCK-PK6", "SOCK-PK3"), ("SOCK", "SOCK-3PK"), ("SOCK-3PK", "SOCK"), ("JEAN-34", "JEAN-32")])
+def test_no_pack_count_is_ever_suggested_for_another(listed, other, entity):
+    assert suggestion(listed, other, entity=entity) is None
+
+
+def test_title_can_rule_a_suggestion_out():
+    assert suggestion("SOCKS-3PK", "SOCK-3PK", title="Crew socks, pack of 6") is None
+    assert suggestion("TSH-BLK-L", "TS-BLK-L", title="Black tee XL") is None
+
+
+def test_safe_suggestions_still_work():
+    assert suggestion("TSHRT-WHT-M", "TS-WHT-L", "TS-WHT-M") == "TS-WHT-M"
+    assert suggestion("TSHBLKXL", "TS-BLK-L", "TS-BLK-XL") == "TS-BLK-XL"
+    assert suggestion("SOCKS-3PK", "SOCK-6PK", "SOCK-3PK") == "SOCK-3PK"
+
+
+def test_wrong_size_suggestion_keeps_the_colour():
+    src = sized()
+    for r, sku in zip(src["catalogue"][1:], ("T-BLK-M", "T-WHT-L")):
+        r["sku"] = sku
+    src["inventory"][0]["sku"], src["inventory"][1]["sku"], src["listings"][0]["sku"] = "T-BLK-M", "T-WHT-L", "T-BLK-M"
+    src["orders"] = []
+    assert [(i["code"], i["suggestion"]) for i in engine.evaluate(src)["issues"]] == [("SIZE_MISMATCH", None)]
+
+
 # Excel
 
 def test_excel_sample_reads_the_same_as_the_csv_files():

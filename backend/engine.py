@@ -38,6 +38,29 @@ def title_size(title):
     return next((SIZES[t] for t in reversed(tokens(title)) if t in SIZES), None)
 
 
+def pack_count(text):
+    """'SOCK-3PK', '3-pack' and 'pack of 3' -> 3"""
+    m = re.search(r"([0-9]+) ?(?:PK|PACK|PCS?)\b|\b(?:PACK|SET) OF ([0-9]+)|\bPK ?([0-9]+)", " ".join(tokens(text)))
+    return int(next(filter(None, m.groups()))) if m else None
+
+
+def could_be(sku, title, candidate):
+    """May this catalogue row be suggested for this SKU? Never across sizes, pack counts or model numbers.
+    When either side does not say, the answer is no: no suggestion is safer than a wrong one."""
+    size, joined = sku_size(candidate["sku"]), norm(sku)
+    said = {sku_size(sku), title_size(title)} - {None}
+    if size and not said and len(tokens(sku)) == 1:  # 'TSBLKXL': no separators, so look for the longest ending
+        ending = max((s for s in SIZES if joined.endswith(s)), key=len, default="")
+        if ending and joined[:-len(ending)][-1:] not in tuple("XSML0123456789"):
+            said = {SIZES[ending]}
+    packs = {pack_count(sku), pack_count(title)} - {None}
+    pack = pack_count(candidate["sku"]) or pack_count(candidate["name"])
+
+    def numbers(text):
+        return re.findall("[0-9]+", " ".join(t for t in tokens(text) if t not in SIZES))
+    return said == {size} - {None} and packs == {pack} - {None} and numbers(sku) == numbers(candidate["sku"])
+
+
 def apply_decisions(src, decisions):
     """decisions: {(entity, row, field): value}"""
     out = {"left_out": []}
@@ -77,8 +100,9 @@ def evaluate(src):
     parents = {norm(r["parent_sku"]) for r in src["catalogue"]} - {""}
     parts_of = {k: {norm(s): q for s, q in parse_components(r["components"]).items()} for k, r in catalogue.items()}
 
-    def closest(sku):
-        hit = difflib.get_close_matches(norm(sku), [k for k in catalogue if k not in parents], n=1, cutoff=0.75)
+    def closest(sku, title=""):
+        options = [k for k, c in catalogue.items() if k not in parents and could_be(sku, title, c)]
+        hit = difflib.get_close_matches(norm(sku), options, n=1, cutoff=0.75)
         return catalogue[hit[0]]["sku"] if hit else None
 
     def pieces(key, qty):
@@ -92,9 +116,10 @@ def evaluate(src):
         size = title_size(r["title"])
         if key in catalogue and size and sku_size(catalogue[key]["sku"]) not in (None, size):
             if not (confirmed(r, "sku") and norm(r["sku"]) == key):
-                parent = norm(catalogue[key]["parent_sku"])
+                stem = tokens(catalogue[key]["sku"])[:-1]  # same style and colour, only the size differs
                 doubtful[r["channel"], key] = (size, next(
-                    (c["sku"] for k, c in catalogue.items() if parent and norm(c["parent_sku"]) == parent and sku_size(c["sku"]) == size), None))
+                    (c["sku"] for c in catalogue.values() if tokens(c["sku"])[:-1] == stem and sku_size(c["sku"]) == size), None))
+
     # Stock counts. Cartons are turned into pieces with the catalogue's pack size.
     counted, bad_count, no_pack = Counter(), set(), set()
     for r in src["inventory"]:
@@ -197,7 +222,7 @@ def evaluate(src):
         key = norm(r["sku"])
         if key not in catalogue:
             mapping["review"] += 1
-            flag("listings", r, "UNMAPPED_SKU", "sku", f"{r['channel']} listing has no catalogue match", closest(r["sku"]))
+            flag("listings", r, "UNMAPPED_SKU", "sku", f"{r['channel']} listing has no catalogue match", closest(r["sku"], r["title"]))
             continue
         if (r["channel"], key) in doubtful and not confirmed(r, "sku") and title_size(r["title"]) != sku_size(catalogue[key]["sku"]):
             mapping["review"] += 1
