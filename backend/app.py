@@ -1,16 +1,42 @@
 import os
+from pathlib import Path
 from threading import Lock
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import cutover, engine
-from .mock_base import MockBase
+from . import base_api, cutover
+from .mock_base import BaseDown, BaseRejected, MockBase
+from .sources import SourceError, read_sources
+
+DB = Path(os.environ.get("CUTOVER_DB", "cutover.db"))
+UPLOAD, MAX_UPLOAD = DB.with_suffix(".xlsx"), 5_000_000
 
 app = FastAPI(title="Cutover")
-conn = cutover.connect(os.environ.get("CUTOVER_DB", "cutover.db"))
+conn = cutover.connect(DB)
 # shortcut: one connection and one lock, move to a connection per request when more than one person uses it
 lock = Lock()
+live = base_api.from_env() if os.environ.get("BASE_TOKEN") else None
+
+
+@app.exception_handler(BaseDown)
+@app.exception_handler(BaseRejected)
+def target_error(_, e):
+    return JSONResponse({"detail": f"Target API: {e}"}, 502)
+
+
+@app.exception_handler(SourceError)
+def source_error(_, e):
+    return JSONResponse({"detail": str(e)}, 422)
+
+
+def source_path():
+    return UPLOAD if UPLOAD.exists() else Path(os.environ.get("CUTOVER_SOURCE", Path(__file__).parent.parent / "data"))
+
+
+def sources():
+    return read_sources(source_path())
 
 
 class Decision(BaseModel):
@@ -27,18 +53,42 @@ class LoadRequest(BaseModel):
 @app.get("/api/state")
 def state():
     with lock:
-        src = engine.read_sources()
+        src = sources()
         result = cutover.evaluate(conn, src)
-        return dict(issues=result["issues"], mapping=result["mapping"], gate=cutover.reconcile(conn, result),
-                    source_rows={k: len(v) for k, v in src.items()},
+        return dict(issues=result["issues"], mapping=result["mapping"], gate=cutover.reconcile(conn, result, live or MockBase(conn)),
+                    target=(live or MockBase).name, source=source_path().name, source_rows={k: len(v) for k, v in src.items()},
                     audit=[dict(r) for r in conn.execute("SELECT * FROM audit ORDER BY id DESC LIMIT 12")])
+
+
+@app.put("/api/source")
+async def upload(request: Request):
+    """Replace the source sheets with an Excel workbook. Clears decisions, which belonged to the old sheets."""
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > MAX_UPLOAD:
+            raise HTTPException(413, "Workbook is larger than 5 MB")
+    with lock:
+        if conn.execute("SELECT 1 FROM load_items").fetchone():
+            raise HTTPException(409, "Records from the current sheets are loaded. Roll back first")
+        fresh = UPLOAD.with_name("upload-check.xlsx")
+        fresh.write_bytes(data)
+        try:
+            cutover.evaluate(conn, read_sources(fresh))
+            fresh.replace(UPLOAD)
+        finally:
+            fresh.unlink(missing_ok=True)
+        conn.execute("DELETE FROM decisions")
+        cutover.audit(conn, "operator", "source", "Excel workbook uploaded, earlier decisions cleared")
+        conn.commit()
+    return dict(status="saved")
 
 
 @app.post("/api/decisions")
 def decide(d: Decision):
     with lock:
         try:
-            cutover.decide(conn, engine.read_sources(), "reviewer", d.entity, d.row, d.field, d.value)
+            cutover.decide(conn, sources(), "reviewer", d.entity, d.row, d.field, d.value)
         except LookupError as e:
             raise HTTPException(409, str(e))
     return dict(status="saved")
@@ -46,11 +96,13 @@ def decide(d: Decision):
 
 @app.post("/api/load")
 def load(req: LoadRequest):
+    if live and req.outage_after is not None:
+        raise HTTPException(400, "Outages can only be simulated on the mock target")
     with lock:
-        return cutover.load(conn, MockBase(conn, req.outage_after), cutover.evaluate(conn, engine.read_sources()), "operator")
+        return cutover.load(conn, live or MockBase(conn, req.outage_after), cutover.evaluate(conn, sources()), "operator")
 
 
 @app.post("/api/rollback")
 def rollback():
     with lock:
-        return cutover.rollback(conn, MockBase(conn), "operator")
+        return cutover.rollback(conn, live or MockBase(conn), "operator")

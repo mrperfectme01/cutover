@@ -13,3 +13,8 @@ W-502,woocommerce,CAP-RED,3,499,cod,open
 W-503,woocommerce,TSHRT-WHT-M,1,799,prepaid,open
 W-504,woocommerce,SOCK-3PK,2,399,cod,open
 W-505,woocommerce,ts_blk_m,1,799,cod,cancelled
+1009,shopify,HD-GRY-M,1,2499,prepaid,returned
+1010,shopify,TS-WHT-S,1,799,prepaid,open
+1010,shopify,SOCK-3PK,1,399,prepaid,open
+W-506,woocommerce,TS_WHT_S,1,799,cod,returned
+W-507,woocommerce,TS-BLK-L,1,799,cod,open

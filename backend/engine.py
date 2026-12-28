@@ -1,14 +1,15 @@
 """Data checks and SKU mapping. Pure functions: rows in, issues and clean records out."""
-import csv
 import difflib
 import re
-from collections import defaultdict
-from pathlib import Path
+from collections import Counter, defaultdict
 
-DATA = Path(__file__).parent.parent / "data"
-ENTITIES = ("catalogue", "inventory", "listings", "orders")
 GST_RATES = {"0", "5", "18", "40"}  # slabs since 22 Sep 2025; 12% and 28% were retired
+ORDER_STATUSES = {"open", "cancelled", "returned", "fulfilled"}
+CONDITIONS = {"sellable", "damaged", "in transit"}
 EXCLUDE = "*"  # decision field that means "leave this row out"
+# shortcut: letter sizes only, add waist and shoe sizes when a catalogue needs them
+SIZES = {"XS": "XS", "S": "S", "SMALL": "S", "M": "M", "MEDIUM": "M", "L": "L", "LARGE": "L", "XL": "XL",
+         "XXL": "XXL", "2XL": "XXL", "XXXL": "3XL", "3XL": "3XL", "4XL": "4XL", "5XL": "5XL"}
 
 
 def norm(sku):
@@ -21,25 +22,31 @@ def whole(text):
     return int(text) if re.fullmatch(r"[0-9]+", text) else None
 
 
-def read_sources(folder=DATA):
-    src = {}
-    for entity in ENTITIES:
-        with open(folder / f"{entity}.csv", newline="", encoding="utf-8-sig") as f:
-            # row = line number in the sheet, so a reviewer can find it
-            src[entity] = [dict(r, row=i) for i, r in enumerate(csv.DictReader(f), start=2)]
-    return src
+def ref(row):
+    return row.get("return_id") or row.get("order_id") or row["sku"]
+
+
+def tokens(text):
+    return re.findall(r"[A-Z0-9]+", re.sub(r"['’]S\b", "", (text or "").upper()))
+
+
+def sku_size(sku):
+    return SIZES.get((tokens(sku) or [""])[-1])
+
+
+def title_size(title):
+    return next((SIZES[t] for t in reversed(tokens(title)) if t in SIZES), None)
 
 
 def apply_decisions(src, decisions):
     """decisions: {(entity, row, field): value}"""
-    out = {}
+    out = {"left_out": []}
     for entity, rows in src.items():
         out[entity] = []
         for r in rows:
-            if (entity, r["row"], EXCLUDE) in decisions:
-                continue
             fixes = {f: v for (e, n, f), v in decisions.items() if e == entity and n == r["row"]}
-            out[entity].append({**r, **fixes})
+            row = {**r, **fixes, "_fixed": set(fixes), "_raw_sku": r["sku"], "_entity": entity}
+            (out["left_out"] if EXCLUDE in fixes else out[entity]).append(row)
     return out
 
 
@@ -53,33 +60,96 @@ def parse_components(text):
 
 
 def evaluate(src):
-    """Return (issues, products, orders). Records with an open issue, or that depend on one, are held."""
-    issues = []
+    """Return issues and clean records. Records with an open issue, or that depend on one, are held."""
+    issues, held = [], set()
 
     def flag(entity, r, code, field, message, suggestion=None):
         issues.append(dict(entity=entity, row=r["row"], code=code, field=field, message=message,
-                           ref=r.get("order_id") or r["sku"], value=r.get(field) or "", suggestion=suggestion))
+                           ref=ref(r), value=r.get(field) or "", suggestion=suggestion))
+
+    def confirmed(r, field):
+        return field in r.get("_fixed", ())
 
     groups = defaultdict(list)
     for r in src["catalogue"]:
         groups[norm(r["sku"])].append(r)
     catalogue = {k: rows[0] for k, rows in groups.items() if k}
     parents = {norm(r["parent_sku"]) for r in src["catalogue"]} - {""}
+    parts_of = {k: {norm(s): q for s, q in parse_components(r["components"]).items()} for k, r in catalogue.items()}
 
     def closest(sku):
         hit = difflib.get_close_matches(norm(sku), [k for k in catalogue if k not in parents], n=1, cutoff=0.75)
         return catalogue[hit[0]]["sku"] if hit else None
 
-    stock, bad_stock = defaultdict(int), set()
+    def pieces(key, qty):
+        """What a sale or return of this SKU does to stock: a bundle moves its components."""
+        return {k: (q or 0) * qty for k, q in parts_of[key].items()} or {key: qty}
+
+    # A listing whose title and SKU disagree on size makes its orders and returns doubtful: which size was it?
+    doubtful = {}
+    for r in src["listings"] + [x for x in src.get("left_out", []) if x["_entity"] == "listings"]:
+        key = norm(r.get("_raw_sku", r["sku"]))
+        size = title_size(r["title"])
+        if key in catalogue and size and sku_size(catalogue[key]["sku"]) not in (None, size):
+            if not (confirmed(r, "sku") and norm(r["sku"]) == key):
+                parent = norm(catalogue[key]["parent_sku"])
+                doubtful[r["channel"], key] = (size, next(
+                    (c["sku"] for k, c in catalogue.items() if parent and norm(c["parent_sku"]) == parent and sku_size(c["sku"]) == size), None))
+    # Stock counts. Cartons are turned into pieces with the catalogue's pack size.
+    counted, bad_count, no_pack = Counter(), set(), set()
     for r in src["inventory"]:
-        key, qty = norm(r["sku"]), whole(r["qty"])
+        key, qty, unit = norm(r["sku"]), whole(r["qty"]), (r.get("unit") or "piece").lower()
         if key not in catalogue:
             flag("inventory", r, "UNMAPPED_SKU", "sku", "Stock for a SKU that is not in the catalogue", closest(r["sku"]))
+            continue
+        pack = whole(catalogue[key].get("pack_size") or "")
+        if unit not in ("piece", "carton"):
+            flag("inventory", r, "UNKNOWN_UNIT", "unit", f"'{unit}' is not piece or carton")
+            held.add(key)
+        elif unit == "carton" and not pack:
+            no_pack.add(key)
         elif qty is None:
-            bad_stock.add(key)
-        stock[key] += qty or 0
+            bad_count.add(key)
+        counted[key] += (qty or 0) * (pack or 1 if unit == "carton" else 1)
 
-    held = set()
+    # Returns. Only sellable goods that are not in the count yet add stock; damaged goods in the count come off.
+    returned, seen_returns, sent_back = Counter(), Counter(r["return_id"] for r in src.get("returns", [])), Counter()
+    ordered = defaultdict(list)
+    for o in src["orders"]:
+        ordered[o["channel"], o["order_id"], norm(o["sku"])].append(o)
+    for r in src.get("returns", []):
+        key, qty = norm(r["sku"]), whole(r["qty"])
+        line, condition, restocked = (r["channel"], r["order_id"], key), r["condition"].lower(), r["restocked"].lower()
+        sold = ordered.get(line, [])
+        sent_back[line] += qty or 0
+        before = len(issues)
+        if key not in catalogue or key in parents:
+            flag("returns", r, "UNMAPPED_SKU", "sku", f"Returned item {r['sku']} has no sellable match", closest(r["sku"]))
+            continue
+        if (r["channel"], key) in doubtful and not confirmed(r, "sku"):
+            size, other = doubtful[r["channel"], key]
+            flag("returns", r, "SIZE_MISMATCH", "sku", f"Returned as {r['sku']}, but that listing's title says {size}", other)
+            held.add(norm(other))  # either size's stock could be the wrong one
+        elif seen_returns[r["return_id"]] > 1:
+            flag("returns", r, "DUPLICATE_RETURN", "return_id", f"Return {r['return_id']} appears more than once")
+        elif not sold:
+            flag("returns", r, "RETURN_NO_ORDER", "order_id", f"No {r['channel']} order {r['order_id']} for {r['sku']}")
+        elif sold[0]["status"].lower() == "open":
+            flag("returns", r, "RETURN_ON_OPEN_ORDER", "order_id", f"Order {r['order_id']} is still open")
+        elif not qty or sent_back[line] > (whole(sold[0]["qty"]) or 0):
+            flag("returns", r, "RETURN_QTY", "qty", f"{r['qty'] or 'No'} returned, {sold[0]['qty']} ordered")
+        elif condition not in CONDITIONS:
+            flag("returns", r, "RETURN_CONDITION", "condition", "Condition must be sellable, damaged or in transit")
+        elif restocked not in ("yes", "no") or (condition, restocked) == ("in transit", "yes"):
+            flag("returns", r, "RETURN_RESTOCKED", "restocked", "Not clear whether this is already in the stock count")
+        else:
+            sign = {("sellable", "no"): 1, ("damaged", "yes"): -1}.get((condition, restocked), 0)
+            for k, q in pieces(key, qty).items():
+                returned[k] += sign * q
+        if len(issues) > before:
+            held.update(pieces(key, 1))
+
+    unsure = set(no_pack)
     for key, rows in groups.items():
         for r in rows:
             before = len(issues)
@@ -88,6 +158,9 @@ def evaluate(src):
             elif len(rows) > 1:
                 others = ", ".join(f"row {o['row']} at ₹{o['price']}" for o in rows if o is not r)
                 flag("catalogue", r, "DUPLICATE_SKU", "sku", f"₹{r['price']} here, same SKU as {others}")
+            a, b = sku_size(r["sku"]), title_size(r["name"])
+            if a and b and a != b and not confirmed(r, "name"):
+                flag("catalogue", r, "SIZE_MISMATCH", "name", f"SKU says {a}, name says {b}: {r['name']}", r["name"])
             if not whole(r["price"]):
                 flag("catalogue", r, "BAD_PRICE", "price", "Price is missing or not a whole rupee amount")
             if not re.fullmatch(r"[0-9]{4}([0-9]{2}){0,2}", r["hsn"].strip()):
@@ -103,39 +176,53 @@ def evaluate(src):
                     flag("catalogue", r, "BUNDLE_COMPONENT", "components", f"Component {sku} is unknown, nested or has no quantity")
                     break
             if key and not parts and key not in parents:
-                if "stock" in r:  # set by a reviewer
+                if confirmed(r, "stock"):  # typed in by a reviewer, in pieces; returns still apply on top
+                    counted[key] = whole(r["stock"]) or 0
                     ok = whole(r["stock"]) is not None
-                    stock[key] = whole(r["stock"]) or 0
+                elif key in no_pack:
+                    ok = True
+                    flag("catalogue", r, "NO_PACK_SIZE", "pack_size", "Stock is counted in cartons, but there is no pack size")
                 else:
-                    ok = key in stock and key not in bad_stock
-                if not ok:
+                    ok = key in counted and key not in bad_count
+                if not ok or counted[key] + returned[key] < 0:
                     flag("catalogue", r, "BAD_STOCK", "stock", "Stock is missing, blank or negative")
+                    unsure.add(key)
             if len(issues) > before:
                 held.add(key)
+    stock = {k: counted[k] + returned[k] for k in catalogue}
 
-    channels, mapping = defaultdict(dict), {"exact": 0, "auto": 0, "review": 0}
+    # Channel listings
+    channels, links, mapping = defaultdict(dict), {}, dict(exact=0, auto=0, review=0)
     for r in src["listings"]:
         key = norm(r["sku"])
         if key not in catalogue:
             mapping["review"] += 1
             flag("listings", r, "UNMAPPED_SKU", "sku", f"{r['channel']} listing has no catalogue match", closest(r["sku"]))
             continue
+        if (r["channel"], key) in doubtful and not confirmed(r, "sku") and title_size(r["title"]) != sku_size(catalogue[key]["sku"]):
+            mapping["review"] += 1
+            size, other = doubtful[r["channel"], key]
+            flag("listings", r, "SIZE_MISMATCH", "sku", f"SKU {r['sku']}, but the title says {size}: {r['title']}", other)
+            continue
         master = catalogue[key]
         mapping["exact" if r["sku"] == master["sku"] else "auto"] += 1
+        if r["channel"] in channels[key]:
+            flag("listings", r, "DUPLICATE_LISTING", "sku", f"{r['channel']} already has a listing for {master['sku']}")
+            held.add(key)
+            continue
         channels[key][r["channel"]] = r["sku"]
+        links[r["row"]] = master["sku"]
         if whole(r["price"]) != whole(master["price"]):
             flag("listings", r, "PRICE_CONFLICT", "price", f"{r['channel']} ₹{r['price']}, catalogue ₹{master['price']}", master["price"])
             held.add(key)
 
     # Parents first, bundles last: the order the target needs, and the order in which holds spread.
     def rank(key):
-        return 2 if catalogue[key]["components"] else 0 if key in parents else 1
+        return 2 if parts_of[key] else 0 if key in parents else 1
 
     products = {}
     for key in sorted(catalogue, key=rank):
-        r = catalogue[key]
-        parts = {norm(s): q for s, q in parse_components(r["components"]).items()}
-        parent = norm(r["parent_sku"])
+        r, parts, parent = catalogue[key], parts_of[key], norm(catalogue[key]["parent_sku"])
         if key in held or (parent and parent in held) or held & parts.keys():
             held.add(key)
             continue
@@ -146,29 +233,53 @@ def evaluate(src):
             gst_rate=int(r["gst_rate"]), price=whole(r["price"]),
             stock=stock[key] if kind in ("simple", "variant") else None, channels=channels[key])
 
-    # Cancelled (including COD) and returned orders are not migrated and do not reserve stock.
-    live = [r for r in src["orders"] if r["status"].strip().lower() == "open"]
-    seen = defaultdict(int)
-    for r in live:
-        seen[r["channel"], r["order_id"]] += 1
-    orders, left = [], dict(stock)
-    for r in live:
-        key, qty = norm(r["sku"]), whole(r["qty"])
-        if seen[r["channel"], r["order_id"]] > 1:
-            flag("orders", r, "DUPLICATE_ORDER", "order_id", f"{r['channel']} order {r['order_id']} appears more than once")
-        elif key not in catalogue or key in parents:
-            flag("orders", r, "UNMAPPED_SKU", "sku", f"Order line {r['sku']} has no sellable match", closest(r["sku"]))
-        elif not qty or whole(r["unit_price"]) is None:
-            flag("orders", r, "BAD_ORDER_LINE", "unit_price" if qty else "qty", "Quantity or price is not a valid number")
-        elif key in products:
-            need = {norm(s): q * qty for s, q in products[key]["components"].items()} or {key: qty}
-            short = [k for k, q in need.items() if left[k] < q]
+    # Orders. Only open lines are moved and reserve stock; cancelled (including COD) ones do not.
+    lines, seen, unreadable = defaultdict(list), Counter(), set()
+    has_return = {(r["channel"], r["order_id"]) for r in src.get("returns", [])}
+    for r in src["orders"]:
+        status = r["status"].lower()
+        if status not in ORDER_STATUSES:
+            unreadable.add((r["channel"], r["order_id"]))
+            flag("orders", r, "UNKNOWN_STATUS", "status", f"Status '{r['status']}' is not one of {', '.join(sorted(ORDER_STATUSES))}")
+        elif status == "returned" and (r["channel"], r["order_id"]) not in has_return:
+            flag("orders", r, "RETURN_MISSING", "status", "Marked returned, but there is no return record. Leave out if nothing came back")
+        elif status == "open":
+            lines[r["channel"], r["order_id"]].append(r)
+            seen[r["channel"], r["order_id"], norm(r["sku"])] += 1
+    orders, left, reserved = [], Counter(stock), Counter()
+    for (channel, order_id), rows in lines.items():
+        clean = []
+        for r in rows:
+            key, qty, price = norm(r["sku"]), whole(r["qty"]), whole(r["unit_price"])
+            if not order_id:
+                flag("orders", r, "MISSING_ORDER_ID", "order_id", "No order number")
+            elif seen[channel, order_id, key] > 1:
+                flag("orders", r, "DUPLICATE_ORDER", "order_id", f"{channel} order {order_id} has {r['sku']} more than once")
+            elif key not in catalogue or key in parents:
+                flag("orders", r, "UNMAPPED_SKU", "sku", f"Order line {r['sku']} has no sellable match", closest(r["sku"]))
+            elif (channel, key) in doubtful and not confirmed(r, "sku"):
+                size, other = doubtful[channel, key]
+                flag("orders", r, "SIZE_MISMATCH", "sku", f"Ordered as {r['sku']}, but that listing's title says {size}", other)
+            elif not qty or price is None:
+                flag("orders", r, "BAD_ORDER_LINE", "unit_price" if qty else "qty", "Quantity or price is not a valid number")
+            elif more := next((k for k, q in pieces(key, qty).items() if k in stock and k not in unsure and q > stock[k]), None):
+                flag("orders", r, "OVERSOLD", "qty", f"Needs {pieces(key, qty)[more]} × {catalogue[more]['sku']}, only {stock[more]} in stock")
+            elif key in products:
+                clean.append((r, key, qty, price))
+        if len(clean) < len(rows) or (channel, order_id) in unreadable:
+            continue  # one doubtful line holds the whole order
+        need = Counter()
+        for r, key, qty, _ in clean:
+            need.update(pieces(key, qty))
+            short = next((k for k in need if left[k] < need[k]), None)
             if short:
-                k = short[0]
-                flag("orders", r, "OVERSOLD", "qty", f"Needs {need[k]} × {catalogue[k]['sku']}, {left[k]} left after earlier orders")
-                continue
-            for k, q in need.items():
-                left[k] -= q
-            orders.append(dict(key=f"{r['channel']}:{r['order_id']}", channel=r["channel"], sku=products[key]["sku"],
-                               qty=qty, unit_price=whole(r["unit_price"]), payment=r["payment"]))
-    return dict(issues=issues, products=list(products.values()), orders=orders, mapping=mapping)
+                flag("orders", r, "OVERSOLD", "qty", f"Needs {need[short]} × {catalogue[short]['sku']}, {left[short]} left after earlier orders")
+                break
+        else:
+            left.subtract(need)
+            reserved.update(need)
+            orders.append(dict(key=f"{channel}:{order_id}", channel=channel, payment=rows[0]["payment"].lower(), lines=[
+                dict(sku=products[k]["sku"], qty=q, unit_price=p) for _, k, q, p in clean]))
+    facts = {catalogue[k]["sku"]: dict(counted=counted[k], returned=returned[k], reserved=reserved[k],
+                                       pack=whole(catalogue[k].get("pack_size") or "")) for k in products}
+    return dict(issues=issues, products=list(products.values()), orders=orders, mapping=mapping, links=links, facts=facts)

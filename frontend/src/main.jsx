@@ -3,13 +3,17 @@ import { createRoot } from 'react-dom/client'
 import './style.css'
 
 async function call(path, body) {
+  const file = body instanceof File
   const res = await fetch(`/api/${path}`, body && {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    method: file ? 'PUT' : 'POST',
+    headers: { 'Content-Type': file ? 'application/octet-stream' : 'application/json' },
+    body: file ? body : JSON.stringify(body),
   })
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `Request failed (${res.status})`)
   return res.json()
 }
 
+const show = v => (v !== null && typeof v === 'object' ? JSON.stringify(v) : String(v))
 const label = code => code.toLowerCase().replaceAll('_', ' ').replace('sku', 'SKU').replace('hsn', 'HSN').replace('gst', 'GST')
 
 function Issue({ issue, busy, onDecide }) {
@@ -22,7 +26,7 @@ function Issue({ issue, busy, onDecide }) {
       <td>{issue.message}</td>
       <td className="actions">
         <input aria-label={`New ${issue.field} for ${where}`} placeholder={issue.field} value={value} onChange={e => setValue(e.target.value)} />
-        <button disabled={busy || value === issue.value} onClick={() => onDecide(issue, value)}>Save fix</button>
+        <button disabled={busy || (value === issue.value && issue.code !== 'SIZE_MISMATCH')} onClick={() => onDecide(issue, value)}>Save fix</button>
         <button disabled={busy} className="quiet" onClick={() => onDecide(issue, null)}>Leave out</button>
       </td>
     </tr>
@@ -49,7 +53,8 @@ function App() {
   useEffect(() => { run() }, [])
 
   if (!state) return <main><p role="status">{error || 'Loading…'}</p></main>
-  const { gate, issues, mapping, source_rows, audit } = state
+  const { gate, issues, mapping, source_rows, audit, target, source } = state
+  const mock = target === 'mock'
   const decide = (i, value) => run('decisions', { entity: i.entity, row: i.row, field: i.field, value })
 
   return (
@@ -57,7 +62,7 @@ function App() {
       <header>
         <div>
           <h1>Cutover console</h1>
-          <p>Spreadsheets to Base.com. Simulated brand, sample data, mock target API.</p>
+          <p>Source: {source}. Target: {mock ? 'mock Base.com API on this computer' : target}.</p>
         </div>
         <div className={`verdict ${gate.go ? 'go' : 'nogo'}`} role="status">{gate.go ? 'GO' : 'NO-GO'}</div>
       </header>
@@ -83,13 +88,20 @@ function App() {
             </tbody>
           </table>
           <p className="note">
-            Read {source_rows.catalogue} catalogue, {source_rows.inventory} stock, {source_rows.listings} listing and {source_rows.orders} order rows.
+            Read {source_rows.catalogue} catalogue, {source_rows.inventory} stock, {source_rows.listings} listing, {source_rows.orders} order and {source_rows.returns} return rows.
             Channel SKUs: {mapping.exact} exact, {mapping.auto} matched after clean-up, {mapping.review} for review.
           </p>
           <div className="actions">
-            <button className="primary" disabled={busy} onClick={() => run('load', { outage_after: outage ? 5 : null })}>Load clean records</button>
+            <button className="primary" disabled={busy} onClick={() => run('load', { outage_after: mock && outage ? 5 : null })}>Load clean records</button>
             <button disabled={busy} onClick={() => confirm('Remove every record this tool loaded?') && run('rollback', {})}>Roll back</button>
-            <label><input type="checkbox" checked={outage} onChange={e => setOutage(e.target.checked)} /> Simulate API outage</label>
+            {mock && <label><input type="checkbox" checked={outage} onChange={e => setOutage(e.target.checked)} /> Simulate API outage</label>}
+            <label className="upload">Use an Excel workbook
+              <input type="file" accept=".xlsx" disabled={busy} onChange={e => {
+                const [file] = e.target.files
+                e.target.value = ''
+                if (file && confirm('Replace the source sheets? Review decisions so far will be cleared.')) run('source', file)
+              }} />
+            </label>
           </div>
         </section>
       </div>
@@ -100,6 +112,18 @@ function App() {
           <div className="scroll"><table>
             <thead><tr><th>Record</th><th>Problem</th><th>Detail</th><th>Decision</th></tr></thead>
             <tbody>{issues.map(i => <Issue key={`${i.entity}${i.row}${i.code}${i.value}`} issue={i} busy={busy} onDecide={decide} />)}</tbody>
+          </table></div>
+        )}
+      </section>
+
+      <section>
+        <h2>Mismatches ({gate.mismatches.length})</h2>
+        {gate.mismatches.length === 0 ? <p>Source and target agree.</p> : (
+          <div className="scroll tall"><table>
+            <thead><tr><th>Record</th><th>Field</th><th>Source</th><th>Target</th><th>Reason</th></tr></thead>
+            <tbody>{gate.mismatches.map(m => (
+              <tr key={`${m.entity}${m.key}${m.field}${m.reason}`}><td><strong>{m.key}</strong><small>{m.entity}</small></td><td>{m.field}</td><td>{show(m.source)}</td><td>{show(m.target)}</td><td>{m.reason}</td></tr>
+            ))}</tbody>
           </table></div>
         )}
       </section>

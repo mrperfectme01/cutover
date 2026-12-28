@@ -1,0 +1,6 @@
+return_id,channel,order_id,sku,qty,condition,restocked
+R-1,shopify,1008,TS-BLK-S,1,sellable,no
+R-2,shopify,1003,CAP-RED,1,sellable,no
+R-3,shopify,1009,HD-GRY-M,1,damaged,no
+R-4,woocommerce,W-506,TS_WHT_S,1,,no
+R-5,shopify,1099,TS-BLK-M,1,sellable,no

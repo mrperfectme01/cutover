@@ -1,21 +1,21 @@
-sku,name,parent_sku,components,hsn,gst_rate,price
-TS-BLK,Classic Tee Black,,,6109,5,799
-TS-BLK-S,Classic Tee Black / S,TS-BLK,,6109,5,799
-TS-BLK-M,Classic Tee Black / M,TS-BLK,,6109,5,799
-TS-BLK-L,Classic Tee Black / L,TS-BLK,,6109,5,799
-TS-WHT,Classic Tee White,,,6109,5,799
-TS-WHT-S,Classic Tee White / S,TS-WHT,,6109,5,799
-TS-WHT-M,Classic Tee White / M,TS-WHT,,6109,5,799
-TS-WHT-L,Classic Tee White / L,TS-WHT,,6109,5,799
-HD-GRY,Heavy Hoodie Grey,,,6110,18,2799
-HD-GRY-M,Heavy Hoodie Grey / M,HD-GRY,,6110,18,2799
-HD-GRY-L,Heavy Hoodie Grey / L,HD-GRY,,6110,18,2799
-HD-NVY-M,Heavy Hoodie Navy / M,HD-NVY,,6110,18,2799
-CAP-BLK,Logo Cap Black,,,6505,5,499
-cap blk,Logo Cap Black (old sheet),,,6505,5,549
-CAP-RED,Logo Cap Red,,,6505,5,499
-SOCK-3PK,Crew Socks 3-pack,,,,5,399
-TOTE-NAT,Canvas Tote Natural,,,4202,12,599
-BND-GYM,Gym Bundle,,TS-BLK-M:1|CAP-RED:1,6109,5,1199
-BND-WKD,Weekend Bundle,,HD-GRY-M:1|SOCK-3PK:2,6110,18,3299
-BND-GIFT,Gift Bundle,,TS-WHT-M:1|MUG-LOGO:1,6109,5,1099
+sku,name,parent_sku,components,hsn,gst_rate,price,pack_size
+TS-BLK,Classic Tee Black,,,6109,5,799,
+TS-BLK-S,Classic Tee Black / S,TS-BLK,,6109,5,799,
+TS-BLK-M,Classic Tee Black / M,TS-BLK,,6109,5,799,
+TS-BLK-L,Classic Tee Black / L,TS-BLK,,6109,5,799,
+TS-WHT,Classic Tee White,,,6109,5,799,
+TS-WHT-S,Classic Tee White / S,TS-WHT,,6109,5,799,
+TS-WHT-M,Classic Tee White / M,TS-WHT,,6109,5,799,
+TS-WHT-L,Classic Tee White / L,TS-WHT,,6109,5,799,
+HD-GRY,Heavy Hoodie Grey,,,6110,18,2799,
+HD-GRY-M,Heavy Hoodie Grey / M,HD-GRY,,6110,18,2799,
+HD-GRY-L,Heavy Hoodie Grey / L,HD-GRY,,6110,18,2799,
+HD-NVY-M,Heavy Hoodie Navy / M,HD-NVY,,6110,18,2799,
+CAP-BLK,Logo Cap Black,,,6505,5,499,
+cap blk,Logo Cap Black (old sheet),,,6505,5,549,
+CAP-RED,Logo Cap Red,,,6505,5,499,
+SOCK-3PK,Crew Socks 3-pack,,,,5,399,12
+TOTE-NAT,Canvas Tote Natural,,,4202,12,599,
+BND-GYM,Gym Bundle,,TS-BLK-M:1|CAP-RED:1,6109,5,1199,
+BND-WKD,Weekend Bundle,,HD-GRY-M:1|SOCK-3PK:2,6110,18,3299,
+BND-GIFT,Gift Bundle,,TS-WHT-M:1|MUG-LOGO:1,6109,5,1099,

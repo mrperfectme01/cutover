@@ -18,6 +18,8 @@ section { background: #fff; border: 1px solid var(--line); border-radius: 8px; p
 .ok { color: var(--ok); }
 .bad, .error { color: var(--bad); }
 .scroll { overflow-x: auto; }
+.tall { max-height: 420px; overflow-y: auto; }
+.upload input { width: 210px; border: 0; padding: 0; margin-left: 6px; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 th { color: var(--muted); font-weight: 600; }

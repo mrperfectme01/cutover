@@ -1,9 +1,12 @@
 import json
+import random
 
 import pytest
 
 from backend import cutover, engine
-from backend.mock_base import BaseDown, MockBase
+from backend.mock_base import BaseDown, BaseRejected, MockBase
+from backend.sources import SourceError, read_sources
+from bench import planted
 
 cutover.BACKOFF = 0
 
@@ -13,13 +16,15 @@ def conn():
     return cutover.connect(":memory:")
 
 
-def source(orders=(), stock="5", **product):
-    base = dict(row=2, sku="A-1", name="A", parent_sku="", components="", hsn="6109", gst_rate="5", price="100")
+def source(orders=(), qty="5", returns=(), unit="piece", **product):
+    base = dict(row=2, sku="A-1", name="A", parent_sku="", components="", hsn="6109", gst_rate="5", price="100", pack_size="")
     return dict(
         catalogue=[{**base, **product}], listings=[],
-        inventory=[dict(row=2, sku="A-1", location="X", qty=stock)],
+        inventory=[dict(row=2, sku="A-1", location="X", qty=qty, unit=unit)],
         orders=[{**dict(row=i, order_id=str(i), channel="shopify", sku="a1", qty="1", unit_price="100",
-                        payment="cod", status="open"), **o} for i, o in enumerate(orders, 2)])
+                        payment="cod", status="open"), **o} for i, o in enumerate(orders, 2)],
+        returns=[{**dict(row=i, return_id=f"R{i}", order_id="2", channel="shopify", sku="a1", qty="1",
+                         condition="sellable", restocked="no"), **r} for i, r in enumerate(returns, 2)])
 
 
 def codes(src):
@@ -27,29 +32,46 @@ def codes(src):
 
 
 def resolve_all(conn, src):
-    fixes = {"MISSING_HSN": "6115", "INVALID_GST": "5", "BAD_STOCK": "10"}
-    for _ in range(50):
+    fixes = {"MISSING_HSN": "6115", "INVALID_GST": "5", "BAD_STOCK": "10", "NO_PACK_SIZE": "12", "RETURN_CONDITION": "sellable"}
+    for _ in range(60):
         issues = cutover.evaluate(conn, src)["issues"]
         if not issues:
             return
         i = issues[0]
-        value = fixes.get(i["code"], i["suggestion"])
-        cutover.decide(conn, src, "t", i["entity"], i["row"], i["field"], value)
+        cutover.decide(conn, src, "t", i["entity"], i["row"], i["field"], fixes.get(i["code"], i["suggestion"]))
     pytest.fail(f"still open: {issues}")
 
 
+# Checks
+
 def test_sample_data_raises_every_planted_problem():
-    assert set(codes(engine.read_sources())) == {
-        "DUPLICATE_SKU", "MISSING_HSN", "INVALID_GST", "ORPHAN_VARIANT", "BUNDLE_COMPONENT", "BAD_STOCK",
-        "UNMAPPED_SKU", "PRICE_CONFLICT", "DUPLICATE_ORDER", "OVERSOLD"}
+    assert set(codes(read_sources("data"))) == {
+        "DUPLICATE_SKU", "MISSING_HSN", "INVALID_GST", "ORPHAN_VARIANT", "BUNDLE_COMPONENT", "BAD_STOCK", "NO_PACK_SIZE",
+        "UNMAPPED_SKU", "PRICE_CONFLICT", "SIZE_MISMATCH", "DUPLICATE_ORDER", "RETURN_CONDITION", "RETURN_NO_ORDER"}
 
 
 @pytest.mark.parametrize("change, code", [
     (dict(gst_rate="12"), "INVALID_GST"), (dict(hsn=""), "MISSING_HSN"), (dict(price="abc"), "BAD_PRICE"),
-    (dict(parent_sku="NOPE"), "ORPHAN_VARIANT"), (dict(components="NOPE:1"), "BUNDLE_COMPONENT"), (dict(stock="-1"), "BAD_STOCK")])
+    (dict(parent_sku="NOPE"), "ORPHAN_VARIANT"), (dict(components="NOPE:1"), "BUNDLE_COMPONENT"), (dict(qty="-1"), "BAD_STOCK"),
+    (dict(sku="A-1-M", name="A / L"), "SIZE_MISMATCH"), (dict(unit="box"), "UNKNOWN_UNIT"), (dict(unit="carton"), "NO_PACK_SIZE")])
 def test_bad_product_is_held(change, code):
     result = engine.evaluate(source(**change))
     assert code in [i["code"] for i in result["issues"]] and not result["products"]
+
+
+def test_blank_sku_does_not_hold_everything_else():
+    src = source()
+    src["catalogue"].append({**src["catalogue"][0], "row": 3, "sku": ""})
+    assert [p["sku"] for p in engine.evaluate(src)["products"]] == ["A-1"]
+
+
+@pytest.mark.parametrize("text, size", [("Men's Tee / M", "M"), ("Tee Medium", "M"), ("Hoodie 2XL", "XXL"), ("Women's Tote", None)])
+def test_title_size(text, size):
+    assert engine.title_size(text) == size
+
+
+def test_cartons_become_pieces():
+    assert engine.evaluate(source(qty="3", unit="carton", pack_size="12"))["products"][0]["stock"] == 36
 
 
 def test_overselling_is_flagged():
@@ -57,15 +79,89 @@ def test_overselling_is_flagged():
     assert [i["code"] for i in result["issues"]] == ["OVERSOLD"] and len(result["orders"]) == 1
 
 
-@pytest.mark.parametrize("status", ["cancelled", "returned"])
-def test_cancelled_cod_and_returned_orders_reserve_nothing(status):
-    result = engine.evaluate(source([dict(qty="4", status=status), dict(qty="5")]))
-    assert not result["issues"] and [o["qty"] for o in result["orders"]] == [5]
+def test_cancelled_cod_orders_reserve_nothing():
+    result = engine.evaluate(source([dict(qty="4", status="cancelled"), dict(qty="5")]))
+    assert not result["issues"] and result["orders"][0]["lines"][0]["qty"] == 5
 
 
-def test_duplicate_order_goes_to_review():
+def test_same_item_twice_in_an_order_goes_to_review():
     assert codes(source([dict(order_id="9"), dict(order_id="9")])) == ["DUPLICATE_ORDER"] * 2
 
+
+@pytest.mark.parametrize("bad", [dict(status="pendng"), dict(qty="x"), dict(sku="B-2")])
+def test_one_bad_line_holds_the_whole_order(bad):
+    src = source([dict(order_id="9"), dict(order_id="9", sku="C-3", **{k: v for k, v in bad.items() if k != "sku"}) | bad])
+    src["catalogue"].append({**src["catalogue"][0], "row": 3, "sku": "C-3"})
+    src["inventory"].append({**src["inventory"][0], "row": 3, "sku": "C-3"})
+    result = engine.evaluate(src)
+    assert len(result["issues"]) == 1 and not result["orders"]
+
+
+# Returns
+
+@pytest.mark.parametrize("condition, restocked, stock", [
+    ("sellable", "no", 6), ("sellable", "yes", 5), ("damaged", "no", 5), ("damaged", "yes", 4), ("in transit", "no", 5)])
+def test_return_moves_stock_only_when_it_should(condition, restocked, stock):
+    result = engine.evaluate(source([dict(status="returned")], returns=[dict(condition=condition, restocked=restocked)]))
+    assert not result["issues"] and result["products"][0]["stock"] == stock
+
+
+@pytest.mark.parametrize("status, ret, code", [
+    ("returned", dict(condition=""), "RETURN_CONDITION"), ("returned", dict(restocked=""), "RETURN_RESTOCKED"),
+    ("returned", dict(condition="in transit", restocked="yes"), "RETURN_RESTOCKED"), ("returned", dict(qty="2"), "RETURN_QTY"),
+    ("open", {}, "RETURN_ON_OPEN_ORDER"), ("cancelled", dict(order_id="77"), "RETURN_NO_ORDER")])
+def test_unclear_return_holds_the_product(status, ret, code):
+    result = engine.evaluate(source([dict(status=status)], returns=[ret]))
+    assert [i["code"] for i in result["issues"]] == [code] and not result["products"]
+
+
+def test_returned_order_without_a_return_record_is_flagged():
+    assert codes(source([dict(status="returned")])) == ["RETURN_MISSING"]
+
+
+# Size check on listings
+
+def sized():
+    src = source([dict(sku="T-M")], sku="T", name="Tee")
+    src["catalogue"] += [{**src["catalogue"][0], "row": n, "sku": f"T-{s}", "name": f"Tee / {s}", "parent_sku": "T"} for n, s in ((3, "M"), (4, "L"))]
+    src["inventory"] = [{**src["inventory"][0], "row": n, "sku": f"T-{s}"} for n, s in ((2, "M"), (3, "L"))]
+    src["listings"] = [dict(row=2, channel="shopify", sku="T-M", title="Tee L", price="100")]
+    return src
+
+
+def test_wrong_size_listing_also_questions_its_orders(conn):
+    src = sized()
+    assert [(i["entity"], i["code"], i["suggestion"]) for i in cutover.evaluate(conn, src)["issues"]] == [
+        ("listings", "SIZE_MISMATCH", "T-L"), ("orders", "SIZE_MISMATCH", "T-L")]
+    cutover.decide(conn, src, "t", "listings", 2, "sku", "T-L")
+    assert [i["entity"] for i in cutover.evaluate(conn, src)["issues"]] == ["orders"]  # still asks about the order
+    cutover.decide(conn, src, "t", "orders", 2, "sku", "T-M")  # the reviewer may confirm the SKU as it is
+    result = cutover.evaluate(conn, src)
+    assert not result["issues"] and result["orders"][0]["lines"][0]["sku"] == "T-M"
+
+
+def test_leaving_the_listing_out_still_questions_its_orders(conn):
+    src = sized()
+    cutover.decide(conn, src, "t", "listings", 2, "sku", None)
+    assert [(i["entity"], i["code"]) for i in cutover.evaluate(conn, src)["issues"]] == [("orders", "SIZE_MISMATCH")]
+
+
+# Excel
+
+def test_excel_sample_reads_the_same_as_the_csv_files():
+    assert read_sources("data/sample.xlsx") == read_sources("data")
+
+
+def test_bad_files_are_refused(tmp_path):
+    (tmp_path / "x.xlsx").write_bytes(b"not a workbook")
+    with pytest.raises(SourceError):
+        read_sources(tmp_path / "x.xlsx")
+    (tmp_path / "catalogue.csv").write_text("sku,name\nA,B\n")
+    with pytest.raises(SourceError, match="missing column"):
+        read_sources(tmp_path)
+
+
+# Review, load, reconciliation, rollback
 
 def test_bad_fix_reopens_the_issue_and_unknown_issue_is_refused(conn):
     src = source(gst_rate="12")
@@ -75,17 +171,37 @@ def test_bad_fix_reopens_the_issue_and_unknown_issue_is_refused(conn):
         cutover.decide(conn, src, "t", "catalogue", 2, "price", "1")
 
 
+def test_decision_is_ignored_when_its_row_holds_another_record(conn):
+    cutover.decide(conn, source(gst_rate="12"), "t", "catalogue", 2, "gst_rate", "5")
+    moved = source(gst_rate="12", sku="B-1")
+    moved["inventory"][0]["sku"] = "B-1"
+    assert [i["code"] for i in cutover.evaluate(conn, moved)["issues"]] == ["INVALID_GST"]
+
+
 def test_outage_then_resume_reaches_go_without_duplicates(conn):
-    src = engine.read_sources()
-    assert not cutover.reconcile(conn, cutover.evaluate(conn, src))["go"]
+    src = read_sources("data")
+    assert not cutover.reconcile(conn, cutover.evaluate(conn, src), MockBase(conn))["go"]
     resolve_all(conn, src)
     result = cutover.evaluate(conn, src)
-    assert cutover.load(conn, MockBase(conn, outage_after=7), result, "t") == dict(status="interrupted", loaded=7)
-    assert not cutover.reconcile(conn, result)["go"]
+    assert cutover.load(conn, MockBase(conn, outage_after=7), result, "t") == dict(status="interrupted", loaded=7, refused=0)
+    state = cutover.reconcile(conn, result, MockBase(conn))
+    assert not state["go"] and any("no reply" in m["reason"] for m in state["mismatches"])
     total = len(cutover.expected(result))
-    assert cutover.load(conn, MockBase(conn), result, "t") == dict(status="finished", loaded=total - 7)
-    assert cutover.reconcile(conn, result)["go"]
+    assert cutover.load(conn, MockBase(conn), result, "t") == dict(status="finished", loaded=total - 7, refused=0)
+    state = cutover.reconcile(conn, result, MockBase(conn))
+    assert state["go"] and not state["mismatches"]
     assert conn.execute("SELECT COUNT(*) FROM target").fetchone()[0] == total
+
+
+def test_orders_wait_until_the_review_is_finished(conn):
+    src = source([dict(qty="3"), dict(qty="4", sku="a-one"), dict(qty="2")], qty="5")
+    result = cutover.evaluate(conn, src)
+    assert cutover.load(conn, MockBase(conn), result, "t")["loaded"] == 1  # the product only
+    cutover.decide(conn, src, "t", "orders", 3, "sku", "A-1")  # now short of stock
+    cutover.decide(conn, src, "t", "orders", 3, "qty", None)
+    result = cutover.evaluate(conn, src)
+    assert cutover.load(conn, MockBase(conn), result, "t")["loaded"] == 2
+    assert cutover.reconcile(conn, result, MockBase(conn))["go"]
 
 
 def test_lost_reply_does_not_create_a_second_order(conn):
@@ -101,31 +217,74 @@ def test_lost_reply_does_not_create_a_second_order(conn):
 
     result = engine.evaluate(source([{}]))
     assert cutover.load(conn, LosesFirstReply(conn), result, "t")["status"] == "finished"
-    assert cutover.reconcile(conn, result)["go"]
+    assert cutover.reconcile(conn, result, MockBase(conn))["go"]
 
 
-def test_record_changed_after_loading_is_updated(conn):
+def test_refused_record_is_reported_and_the_rest_still_load(conn):
+    class Refuses(MockBase):
+        def add(self, entity, key, payload):
+            if entity == "order":
+                raise BaseRejected("bad status")
+            return super().add(entity, key, payload)
+
+    result = engine.evaluate(source([{}]))
+    assert cutover.load(conn, Refuses(conn), result, "t") == dict(status="finished", loaded=1, refused=1)
+    state = cutover.reconcile(conn, result, MockBase(conn))
+    assert not state["go"] and [m["reason"] for m in state["mismatches"]] == ["Target refused it: bad status"]
+
+
+def test_record_changed_after_loading_is_explained_then_updated(conn):
     src = source()
     src["listings"] = [dict(row=2, channel="shopify", sku="A-ONE", title="A", price="100")]
     cutover.load(conn, MockBase(conn), cutover.evaluate(conn, src), "t")
     cutover.decide(conn, src, "t", "listings", 2, "sku", "A-1")
     result = cutover.evaluate(conn, src)
-    assert not cutover.reconcile(conn, result)["go"]
+    assert "source changed" in cutover.reconcile(conn, result, MockBase(conn))["mismatches"][0]["reason"]
     assert cutover.load(conn, MockBase(conn), result, "t")["loaded"] == 1
-    assert cutover.reconcile(conn, result)["go"]
+    assert cutover.reconcile(conn, result, MockBase(conn))["go"]
 
 
-def test_drift_in_target_blocks_go_live(conn):
-    result = engine.evaluate(source([{}]))
+@pytest.mark.parametrize("target_stock, reason", [
+    (2, "counted in cartons of 12"), (22, "3 units in open orders"), (24, "returns (+1) were not applied"), (7, "Changed in the target")])
+def test_stock_gap_gets_its_likely_cause(conn, target_stock, reason):
+    # 24 counted + 1 returned = 25 for all but the carton case, which needs a round number
+    returns = [] if target_stock == 2 else [dict(order_id="3")]
+    src = source([dict(qty="3"), dict(status="returned")][:2 if returns else 1], returns=returns, qty="2", unit="carton", pack_size="12")
+    result = engine.evaluate(src)
     cutover.load(conn, MockBase(conn), result, "t")
     row = conn.execute("SELECT id, payload FROM target WHERE entity='product'").fetchone()
-    conn.execute("UPDATE target SET payload=? WHERE id=?", (json.dumps({**json.loads(row["payload"]), "stock": 4}), row["id"]))
-    assert not cutover.reconcile(conn, result)["go"]
+    conn.execute("UPDATE target SET payload=? WHERE id=?", (json.dumps({**json.loads(row["payload"]), "stock": target_stock}), row["id"]))
+    state = cutover.reconcile(conn, result, MockBase(conn))
+    assert not state["go"] and [reason in m["reason"] for m in state["mismatches"]] == [True]
 
 
 def test_rollback_removes_only_our_records(conn):
     MockBase(conn).add("order", "someone-else", {})
     result = engine.evaluate(source([{}]))
     cutover.load(conn, MockBase(conn), result, "t")
+    assert "someone else" in cutover.reconcile(conn, result, MockBase(conn))["mismatches"][0]["reason"]
     assert cutover.rollback(conn, MockBase(conn), "t")["removed"] == 2
     assert [r["key"] for r in conn.execute("SELECT key FROM target")] == ["someone-else"]
+
+
+# Generated data
+
+def test_clean_generated_data_has_no_false_alarms_and_matches_the_generators_answer():
+    src, truth = planted.build(random.Random(99))
+    planted.number_rows(src)
+    result = engine.evaluate(src)
+    assert not result["issues"]
+    assert all(c["right"] == c["total"] and not c["wrong"] for c in planted.compare(result, truth).values())
+
+
+def test_only_believable_mistakes_get_through():
+    rng = random.Random(99)
+    src, truth = planted.build(rng)
+    mistakes = planted.plant(src, rng)
+    planted.number_rows(src)
+    result = engine.evaluate(src)
+    hidden = {f"{r['channel']}:{r['order_id']}" if "order_id" in r else r["sku"] for _, r, codes in mistakes if codes is None}
+    wrong = {o["key"] for o in result["orders"]
+             if sorted((engine.norm(x["sku"]), x["qty"]) for x in o["lines"]) != sorted((engine.norm(s), q) for s, q, _ in truth["orders"].get(o["key"], []))}
+    wrong |= {p["sku"] for p in result["products"] if any(p[f] != v for f, v in truth["products"].get(p["sku"], {"sku": None}).items())}
+    assert wrong and wrong <= hidden
