@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from . import base_api, cutover
 from .mock_base import BaseDown, BaseRejected, MockBase
-from .sources import SourceError, read_sources
+from .sources import SourceError, exported_at, read_sources
 
 DB = Path(os.environ.get("CUTOVER_DB", "cutover.db"))
 UPLOAD, MAX_UPLOAD = DB.with_suffix(".xlsx"), 5_000_000
@@ -55,7 +55,7 @@ def state():
     with lock:
         src = sources()
         result = cutover.evaluate(conn, src)
-        return dict(issues=result["issues"], mapping=result["mapping"], gate=cutover.reconcile(conn, result, live or MockBase(conn)),
+        return dict(issues=result["issues"], mapping=result["mapping"], gate=cutover.reconcile(conn, result, live or MockBase(conn), exported_at(source_path())),
                     target=(live or MockBase).name, source=source_path().name, source_rows={k: len(v) for k, v in src.items()},
                     audit=[dict(r) for r in conn.execute("SELECT * FROM audit ORDER BY id DESC LIMIT 12")])
 

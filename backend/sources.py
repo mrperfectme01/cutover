@@ -49,6 +49,12 @@ def table(entity, lines):
     return rows
 
 
+def exported_at(path):
+    """Best guess at when the sheets were taken: when the oldest file was saved."""
+    path = Path(path)
+    return min(f.stat().st_mtime for f in ([path] if path.is_file() else path.glob("*.csv")))
+
+
 def read_sources(path):
     path, src = Path(path), {}
     if path.is_file():

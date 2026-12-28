@@ -12,6 +12,7 @@ from .mock_base import BaseDown, BaseRejected
 
 URL = "https://api.baselinker.com/connector.php"
 GAP = 0.61  # seconds between calls: the limit is 100 a minute
+OURS = "cutover-migration"  # the same mark on orders, in extra_field_2
 TAG = "cutover-migration"  # marks products we created, so a retry or rollback never touches anyone else's
 
 
@@ -101,12 +102,22 @@ class BaseApi:
                 return list(out.values())
             since = page[-1]["date_confirmed"]
 
-    def _order_payload(self, o):
-        return dict(key=o["extra_field_1"], channel=o["extra_field_1"].partition(":")[0],
-                    payment="cod" if str(o["payment_method_cod"]) in ("1", "True") else "prepaid",
-                    lines=[dict(sku=p["sku"], qty=int(p["quantity"]), unit_price=number(p["price_brutto"])) for p in o["products"]])
+    def _order_key(self, o):
+        """Our own key, or for an order that reached Base another way, its shop and shop number."""
+        return o.get("extra_field_1") if self._ours(o) else f"{o.get('order_source')}:{o.get('external_order_id') or o.get('shop_order_id') or o['order_id']}"
 
-    def records(self):
+    @staticmethod
+    def _ours(o):
+        return o.get("extra_field_2") == OURS
+
+    def _order_payload(self, o):
+        key = self._order_key(o)
+        return dict(key=key, channel=key.partition(":")[0],
+                    payment="cod" if str(o["payment_method_cod"]) in ("1", "True") else "prepaid",
+                    lines=[dict(sku=p.get("sku") or "", qty=int(p["quantity"]), unit_price=number(p["price_brutto"])) for p in o["products"]])
+
+    def records(self, since=None):
+        """Everything in our catalogue, our orders, and orders others placed after `since`."""
         inv, products = self.setup(), self._products()
         sku_of = {i: p["sku"] for i, p in products.items()}
         out = []
@@ -120,15 +131,14 @@ class BaseApi:
                 hsn=features.get("HSN", "") if isinstance(features, dict) else "", gst_rate=number(p["tax_rate"]),
                 price=number((p.get("prices") or {}).get(str(inv["default_price_group"]), 0)),
                 stock=int((p.get("stock") or {}).get(inv["default_warehouse"], 0)))))
-        # Only orders we created: a live account has plenty that are not part of the migration.
-        return out + [dict(id=o["order_id"], entity="order", key=o["extra_field_1"], payload=self._order_payload(o))
-                      for o in self._orders() if ":" in (o.get("extra_field_1") or "")]
+        return out + [dict(id=o["order_id"], entity="order", key=self._order_key(o), payload=self._order_payload(o))
+                      for o in self._orders() if self._ours(o) or (since is not None and o["date_add"] >= since)]
 
     # The four calls the loader uses
     def find(self, entity, key):
         if entity == "order":
             # shortcut: scans every confirmed order, store a start date when an account has thousands
-            return next((o["order_id"] for o in self._orders() if o.get("extra_field_1") == key), None)
+            return next((o["order_id"] for o in self._orders() if self._ours(o) and self._order_key(o) == key), None)
         return next((i for i, p in self._products(filter_sku=key).items() if p["sku"] == key and TAG in (p.get("tags") or [])), None)
 
     def add(self, entity, key, payload):
@@ -139,7 +149,7 @@ class BaseApi:
         cod = payload["payment"] == "cod"
         return self.call("addOrder", order_status_id=self.status_id, date_add=int(time.time()), currency="INR",
                          payment_method="Cash on delivery" if cod else "Prepaid", payment_method_cod=cod, paid=not cod,
-                         admin_comments="Moved by Cutover", extra_field_1=key,
+                         admin_comments="Moved by Cutover", extra_field_1=key, extra_field_2=OURS,
                          products=[dict(storage="db", storage_id=0, product_id=self._id(x["sku"]), name=x["sku"], sku=x["sku"],
                                         price_brutto=x["unit_price"], quantity=x["qty"]) for x in payload["lines"]])["order_id"]
 

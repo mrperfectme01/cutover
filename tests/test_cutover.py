@@ -297,7 +297,7 @@ def test_record_changed_after_loading_is_explained_then_updated(conn):
 
 
 @pytest.mark.parametrize("target_stock, reason", [
-    (2, "counted in cartons of 12"), (22, "3 units in open orders"), (24, "returns (+1) were not applied"), (7, "Changed in the target")])
+    (2, "Counted in cartons of 12"), (22, "3 units in open orders"), (24, "Missed return: 1 came back"), (7, "Changed in the target")])
 def test_stock_gap_gets_its_likely_cause(conn, target_stock, reason):
     # 24 counted + 1 returned = 25 for all but the carton case, which needs a round number
     returns = [] if target_stock == 2 else [dict(order_id="3")]
@@ -314,7 +314,7 @@ def test_rollback_removes_only_our_records(conn):
     MockBase(conn).add("order", "someone-else", {})
     result = engine.evaluate(source([{}]))
     cutover.load(conn, MockBase(conn), result, "t")
-    assert "someone else" in cutover.reconcile(conn, result, MockBase(conn))["mismatches"][0]["reason"]
+    assert "placed after the export" in cutover.reconcile(conn, result, MockBase(conn))["mismatches"][0]["reason"]
     assert cutover.rollback(conn, MockBase(conn), "t")["removed"] == 2
     assert [r["key"] for r in conn.execute("SELECT key FROM target")] == ["someone-else"]
 

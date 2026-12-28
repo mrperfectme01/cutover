@@ -22,7 +22,7 @@ class MockBase:
                 raise BaseDown("503 from target API")
             self.calls_left -= 1
 
-    def records(self):
+    def records(self, since=None):
         return [dict(id=r["id"], entity=r["entity"], key=r["key"], payload=json.loads(r["payload"]))
                 for r in self.conn.execute("SELECT * FROM target ORDER BY id")]
 

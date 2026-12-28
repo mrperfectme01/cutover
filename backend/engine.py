@@ -271,7 +271,7 @@ def evaluate(src):
         elif status == "open":
             lines[r["channel"], r["order_id"]].append(r)
             seen[r["channel"], r["order_id"], norm(r["sku"])] += 1
-    orders, left, reserved = [], Counter(stock), Counter()
+    orders, left, reserved, in_combos = [], Counter(stock), Counter(), Counter()
     for (channel, order_id), rows in lines.items():
         clean = []
         for r in rows:
@@ -303,8 +303,20 @@ def evaluate(src):
         else:
             left.subtract(need)
             reserved.update(need)
+            for _, k, q, _ in clean:
+                if parts_of[k]:
+                    in_combos.update(pieces(k, q))
             orders.append(dict(key=f"{channel}:{order_id}", channel=channel, payment=rows[0]["payment"].lower(), lines=[
                 dict(sku=products[k]["sku"], qty=q, unit_price=p) for _, k, q, p in clean]))
-    facts = {catalogue[k]["sku"]: dict(counted=counted[k], returned=returned[k], reserved=reserved[k],
+    facts = {catalogue[k]["sku"]: dict(counted=counted[k], returned=returned[k], reserved=reserved[k], combo=in_combos[k],
                                        pack=whole(catalogue[k].get("pack_size") or "")) for k in products}
-    return dict(issues=issues, products=list(products.values()), orders=orders, mapping=mapping, links=links, facts=facts)
+    # What the sheets say about every order, so a later comparison can tell a new order from a shipped one.
+    order_status, shipped = {}, defaultdict(list)
+    for r in src["orders"]:
+        order, status = f"{r['channel']}:{r['order_id']}", r["status"].lower()
+        if order_status.get(order) != "open":
+            order_status[order] = status
+        if status == "fulfilled" and norm(r["sku"]) in products and whole(r["qty"]):
+            shipped[order].append((products[norm(r["sku"])]["sku"], whole(r["qty"])))
+    return dict(issues=issues, products=list(products.values()), orders=orders, mapping=mapping, links=links, facts=facts,
+                order_status=order_status, shipped=shipped)

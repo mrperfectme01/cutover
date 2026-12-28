@@ -2,7 +2,7 @@
 import json
 import sqlite3
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 
 from . import engine
 from .mock_base import BaseDown, BaseRejected
@@ -115,54 +115,130 @@ def rollback(conn, base, actor):
     return dict(status="rolled back", removed=removed)
 
 
-def why_different(field, want, have, sent, facts):
-    """Likely cause of a field mismatch, tested against the numbers rather than guessed."""
-    if sent is not None and sent.get(field) == have:
-        return "The source changed after this was loaded. Load again"
+def explain(causes, otherwise):
+    """One cause that fits the numbers is the reason. Two or more means we do not know, so show them all."""
+    if len(causes) > 1:
+        return "Unknown. Could be: " + "; or ".join(causes)
+    return causes[0][0].upper() + causes[0][1:] if causes else otherwise
+
+
+def stock_causes(sku, want, gap, facts, moved):
+    """Every known cause whose numbers match this gap exactly. gap = target stock minus expected stock.
+    moved: False when the target still holds what we loaded, so it cannot have taken anything off."""
+    f, later, later_combo = facts["sheet"].get(sku, {}), facts["later"][sku], facts["later_combo"][sku]
+    reserved, combo, returned = f.get("reserved", 0), f.get("combo", 0), f.get("returned", 0)
+    pack, extra, shipped = f.get("pack") or 0, facts["extra_copies"].get(sku, 0), facts["shipped_combo"][sku]
     causes = []
-    if field == "stock" and facts and have is not None:
-        if facts["pack"] and facts["pack"] > 1 and want == have * facts["pack"]:
-            causes.append(f"counted in cartons of {facts['pack']}, not pieces")
-        if facts["reserved"] and have == want - facts["reserved"]:
-            causes.append(f"the {facts['reserved']} units in open orders were already taken off")
-        if facts["returned"] and have == want - facts["returned"]:
-            causes.append(f"returns ({facts['returned']:+d}) were not applied")
-    if causes:
-        return "Likely " + ", or ".join(causes)
-    return "Changed in the target after loading" if sent is not None else "Not loaded by this tool"
+    if pack > 1 and want == (want + gap) * pack:
+        causes.append(f"counted in cartons of {pack}, not pieces")
+    if extra and gap == extra:
+        causes.append(f"duplicate SKU: a second record in the target holds {extra} more")
+    if (shipped and gap == shipped) or (moved and combo and reserved > combo and gap == combo - reserved) \
+            or (moved and later_combo and gap == later_combo - later):
+        units = shipped if shipped and gap == shipped else combo if combo and gap == combo - reserved else later_combo
+        causes.append(f"combo pack not broken into parts: {units} sold inside combos were not taken off")
+    size, stem = engine.sku_size(sku), engine.tokens(sku)[:-1]
+    twin = next((s for s, g in facts["gaps"].items() if g == -gap and engine.sku_size(s) not in (None, size)
+                 and engine.tokens(s)[:-1] == stem), None) if size else None
+    if twin:
+        causes.append(f"size mix-up with {twin}: {size} is {gap:+d}, {engine.sku_size(twin)} is {-gap:+d}")
+    if returned and gap == -returned:
+        causes.append(f"missed return: {returned} came back but was not added" if returned > 0
+                      else f"missed return: {-returned} came back damaged but was not taken off")
+    if moved and reserved and gap == -reserved:
+        causes.append(f"the {reserved} units in open orders were already taken off")
+    if moved and later and gap == -later:
+        causes.append(f"orders placed after the export: {later} sold ({', '.join(facts['later_orders'][sku])})")
+    return causes
 
 
-def reconcile(conn, result, base):
-    """Compare what should be in the target with what is there, explain each gap, then decide go or no-go."""
-    records = base.records()
+def reconcile(conn, result, base, since=None):
+    """Read the target back, compare it with what should be there, explain each gap, then decide go or no-go.
+    since: when the sheets were exported (unix time), so newer orders in the target can be recognised."""
+    records = base.records(since)
     want = {(e, k): json.loads(json.dumps(p)) for e, k, p in expected(result)}  # round trip: same types on both sides
-    have = {(t["entity"], t["key"]): t["payload"] for t in records}
-    copies = Counter((t["entity"], t["key"]) for t in records)
     items = {(i["entity"], i["key"]): i for i in conn.execute("SELECT * FROM load_items")}
+    ours = {(e, i["target_id"]) for (e, _), i in items.items()}
+    spelled = {engine.norm(k): k for e, k in want if e == "product"}
+    found = defaultdict(list)
+    for t in sorted(records, key=lambda t: (t["entity"], t["id"]) not in ours):  # our own record first
+        key = spelled.get(engine.norm(t["key"]), t["key"]) if t["entity"] == "product" else t["key"]
+        found[t["entity"], key].append(t)
+    have = {k: dict(ts[0]["payload"]) for k, ts in found.items()}
+    copies = {k: len(ts) for k, ts in found.items()}
+    extra_copies = {}
+    for (e, k), ts in found.items():
+        if e == "product" and len(ts) > 1:  # all copies together are what the target thinks it can sell
+            extra_copies[k] = sum(t["payload"].get("stock") or 0 for t in ts[1:])
+            have[e, k]["stock"] = (have[e, k].get("stock") or 0) + extra_copies[k]
     mismatches = []
 
     def note(k, reason, field="", source="", target=""):
         mismatches.append(dict(entity=k[0], key=k[1], field=field, source=source, target=target, reason=reason))
 
+    def parts(sku):
+        sku = spelled.get(engine.norm(sku), sku)
+        combo = want.get(("product", sku), {}).get("components")
+        return (combo, True) if combo else ({sku: 1}, False)
+
     missing, extra = [k for k in want if k not in have], [k for k in have if k not in want]
     for k in missing:
         status = items[k]["status"] if k in items else None
-        note(k, {None: "Orders load once the review queue is empty" if k[0] == "order" and result["issues"] else "Not loaded yet", "done": "Loaded, then deleted in the target",
-                 "sending": "Sent, but no reply came back. Load again to confirm",
+        note(k, {None: "Orders load once the review queue is empty" if k[0] == "order" and result["issues"] else "Not loaded yet",
+                 "done": "Loaded, then deleted in the target", "sending": "Sent, but no reply came back. Load again to confirm",
                  "refused": f"Target refused it: {items[k]['error'] if k in items else ''}"}[status], "record", "present", "missing")
+    later, later_combo, later_orders = Counter(), Counter(), defaultdict(list)
     for k in extra:
-        note(k, "Loaded earlier, now on hold or left out. Finish the review or roll back" if k in items
-             else "Created in the target by someone else", "record", "missing", "present")
+        status = result["order_status"].get(k[1]) if k[0] == "order" else None
+        if k in items:
+            reason = (f"Loaded earlier, now {status} in the sheets" if status in ("fulfilled", "cancelled", "returned")
+                      else "Loaded earlier, now on hold or left out. Finish the review or roll back")
+        elif k[0] == "order" and status is None:
+            reason = "Order placed after the export"
+            for x in have[k].get("lines", []):
+                made_of, is_combo = parts(x["sku"])
+                for sku, n in made_of.items():
+                    later[sku] += n * x["qty"]
+                    later_combo[sku] += n * x["qty"] * is_combo
+                    later_orders[sku].append(k[1])
+        else:
+            reason = "Created in the target by someone else"
+        note(k, reason, "record", "missing", "present")
     for k, n in copies.items():
         if n > 1:
-            note(k, "Created more than once", "record", 1, n)
+            names = ", ".join(str(t["key"]) for t in found[k])
+            note(k, f"Duplicate SKU: {n} records in the target ({names})" if k[0] == "product" else "Created more than once", "record", 1, n)
+
+    # Combos we loaded as open orders that the sheets now show as shipped.
+    shipped_combo = Counter()
+    for order, lines in result["shipped"].items():
+        for sku, qty in lines if ("order", order) in items else []:
+            made_of, is_combo = parts(sku)
+            shipped_combo.update({s: n * qty * is_combo for s, n in made_of.items()})
+    gaps = {k: have[e, k]["stock"] - p["stock"] for (e, k), p in want.items()
+            if e == "product" and p["stock"] is not None and have.get((e, k), {}).get("stock") is not None}
+    # A combo sold after the export leaves no gap if its parts were not taken off. Only a target that did take
+    # single items off shows that this is wrong, so look for one before raising it.
+    takes_off = any(later[s] and not later_combo[s] and g == -later[s] for s, g in gaps.items())
+    facts = dict(sheet=result["facts"], later=later, later_combo=later_combo, later_orders=later_orders,
+                 extra_copies=extra_copies, shipped_combo=shipped_combo, gaps={s: g for s, g in gaps.items() if g})
     differ = set()
     for k in want.keys() & have.keys():
         sent = json.loads(items[k]["payload"]) if k in items and items[k]["payload"] else None
         # The target may not hold every field (a parent has no stock of its own); compare the ones it does.
         for f in [f for f in want[k] if f in have[k] and want[k][f] != have[k][f] and not (f == "stock" and want[k][f] is None)]:
             differ.add(k)
-            note(k, why_different(f, want[k][f], have[k][f], sent, result["facts"].get(k[1])), f, want[k][f], have[k][f])
+            same = sent is not None and sent.get(f) == have[k][f]
+            causes = stock_causes(k[1], want[k][f], have[k][f] - want[k][f], facts, not same) if f == "stock" and k[1] in gaps else []
+            note(k, explain(causes, "The source changed after this was loaded. Load again" if same
+                            else "Not loaded by this tool" if sent is None
+                            else "Changed in the target after loading. No known cause fits" if f == "stock"
+                            else "Changed in the target after loading"), f, want[k][f], have[k][f])
+        sku = k[1]
+        if k[0] == "product" and gaps.get(sku) == 0 and takes_off and later_combo[sku] and later[sku] == later_combo[sku]:
+            differ.add(k)
+            note(k, f"Combo pack not broken into parts: {later[sku]} sold inside combos were not taken off", "stock",
+                 want[k]["stock"] - later[sku], have[k]["stock"])
 
     def totals(side):
         products = [p for (e, _), p in side.items() if e == "product"]
